@@ -1965,8 +1965,8 @@ a:focus-visible {
 /* Smart Freeform Capture Box */
 .capture-textarea {
   resize: none;
-  overflow-y: auto;
-  min-height: 30px;
+  overflow-y: hidden;
+  min-height: 34px;
   line-height: 1.5;
 }
 

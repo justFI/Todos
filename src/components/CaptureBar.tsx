@@ -142,7 +142,9 @@ export function CaptureBar({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(180, Math.max(30, el.scrollHeight))}px`;
+    const nextHeight = Math.min(180, Math.max(34, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 180 ? 'auto' : 'hidden';
   }, [text]);
 
   useEffect(() => {
@@ -337,7 +339,7 @@ export function CaptureBar({
             }
           }}
           onKeyDown={handleKeyDown}
-          placeholder="想到什么直接说、写、或粘贴一整段聊天… 回车秒接住"
+          placeholder="随便写、说或粘贴整段聊天… 回车秒接住"
         />
 
         <div className="capture-submit-group">
