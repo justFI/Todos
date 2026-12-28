@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "ace-edge-ptpdm",
+    "production": "ace-edge-ptpdm"
+  }
+}

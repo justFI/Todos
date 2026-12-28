@@ -1,0 +1,17 @@
+{
+  "name": "不漏 · 随时接住每一件事",
+  "short_name": "不漏",
+  "description": "随手记录、中断恢复、待做与留意统一管理，手机电脑跨设备实时同步。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F5F0",
+  "theme_color": "#1F5C48",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

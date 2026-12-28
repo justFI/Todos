@@ -1,0 +1,143 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection /items/{itemId} (auto-ID) ->
+//   ownerId: string (required, immutable, 1..128 chars, == request.auth.uid)
+//   title: string (required, 1..200 chars)
+//   note: string (required, 0..2000 chars)
+//   lane: string (required, enum: 'now' | 'todo' | 'watch' | 'done')
+//   kind: string (required, enum: 'action' | 'info' | 'waiting')
+//   space: string (required, enum: 'work' | 'life' | 'general')
+//   priority: string (required, enum: 'urgent' | 'normal' | 'low')
+//   person: string (required, 0..60 chars)
+//   source: string (required, 0..40 chars)
+//   interrupted: bool (required; false on create and false when lane == 'done')
+//   resumeNote: string (required, 0..300 chars)
+//   interruptedAt: string (required, '' or ISO-8601 UTC timestamp, <= 40 chars)
+//   remindAt: string (required, '' or ISO-8601 UTC timestamp, <= 40 chars)
+//   steps: string (required, 0..1500 chars)
+//   previousLane: string (required, enum: '' | 'now' | 'todo' | 'watch')
+//   createdAt: string (required, immutable, ISO-8601 UTC timestamp, <= 40 chars)
+//   updatedAt: string (required, ISO-8601 UTC timestamp, <= 40 chars)
+//   completedAt: string (required, ISO-8601 UTC timestamp iff lane == 'done', else '')
+//
+// Access Matrix:
+// Collection /items/{itemId}:
+//   get, list: authenticated owner only (resource.data.ownerId == request.auth.uid)
+//   create: authenticated owner only (request.resource.data.ownerId == request.auth.uid, safe initial state, strict schema)
+//   update: authenticated owner only (ownerId & createdAt immutable, strict schema & lane/completedAt consistency)
+//   delete: authenticated owner only (resource.data.ownerId == request.auth.uid)
+// All other paths: deny by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isIsoTimestamp(val) {
+      return val is string
+        && val.size() >= 20
+        && val.size() <= 40
+        && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}([.][0-9]{1,9})?Z$');
+    }
+
+    function isOptionalIsoTimestamp(val) {
+      return val is string && (val == '' || isIsoTimestamp(val));
+    }
+
+    function isValidItemSchema(data) {
+      let allowedFields = [
+        'ownerId',
+        'title',
+        'note',
+        'lane',
+        'kind',
+        'space',
+        'priority',
+        'person',
+        'source',
+        'interrupted',
+        'resumeNote',
+        'interruptedAt',
+        'remindAt',
+        'steps',
+        'previousLane',
+        'createdAt',
+        'updatedAt',
+        'completedAt'
+      ];
+      return data.keys().hasAll(allowedFields)
+        && data.keys().hasOnly(allowedFields)
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.note is string
+        && data.note.size() <= 2000
+        && data.lane is string
+        && data.lane in ['now', 'todo', 'watch', 'done']
+        && data.kind is string
+        && data.kind in ['action', 'info', 'waiting']
+        && data.space is string
+        && data.space in ['work', 'life', 'general']
+        && data.priority is string
+        && data.priority in ['urgent', 'normal', 'low']
+        && data.person is string
+        && data.person.size() <= 60
+        && data.source is string
+        && data.source.size() <= 40
+        && data.interrupted is bool
+        && data.resumeNote is string
+        && data.resumeNote.size() <= 300
+        && isOptionalIsoTimestamp(data.interruptedAt)
+        && isOptionalIsoTimestamp(data.remindAt)
+        && data.steps is string
+        && data.steps.size() <= 1500
+        && data.previousLane is string
+        && data.previousLane in ['', 'now', 'todo', 'watch']
+        && isIsoTimestamp(data.createdAt)
+        && isIsoTimestamp(data.updatedAt)
+        && isOptionalIsoTimestamp(data.completedAt)
+        && (
+          (data.lane == 'done' && data.completedAt != '' && data.interrupted == false && data.interruptedAt == '')
+          || (data.lane != 'done' && data.completedAt == '')
+        )
+        && (
+          (data.interrupted == true && data.interruptedAt != '')
+          || (data.interrupted == false && data.interruptedAt == '')
+        );
+    }
+
+    function isValidItemCreate(data) {
+      return isValidItemSchema(data)
+        && data.ownerId == request.auth.uid
+        && data.interrupted == false
+        && data.interruptedAt == ''
+        && data.previousLane == '';
+    }
+
+    match /items/{itemId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated() && isValidItemCreate(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidItemSchema(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,126 @@
+{
+  "entities": {
+    "Item": {
+      "title": "Capture Item",
+      "description": "A unified task, interruption focus item, watch note, or follow-up owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the item owner.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Concise single-line summary of what to do, watch, or follow up on.",
+          "maxLength": 200
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional context, pasted chat snippet, or extra details.",
+          "maxLength": 2000
+        },
+        "lane": {
+          "type": "string",
+          "description": "Current workflow bucket: now (active focus), todo (next actions), watch (notes/follow-ups), or done (completed).",
+          "pattern": "^(now|todo|watch|done)$"
+        },
+        "kind": {
+          "type": "string",
+          "description": "Nature of the item: action (to do), info (keep in mind), or waiting (waiting on someone).",
+          "pattern": "^(action|info|waiting)$"
+        },
+        "space": {
+          "type": "string",
+          "description": "Life domain: work, life, or general.",
+          "pattern": "^(work|life|general)$"
+        },
+        "priority": {
+          "type": "string",
+          "description": "Urgency level: urgent, normal, or low.",
+          "pattern": "^(urgent|normal|low)$"
+        },
+        "person": {
+          "type": "string",
+          "description": "Optional person who asked or is being waited on.",
+          "maxLength": 60
+        },
+        "source": {
+          "type": "string",
+          "description": "Optional origin channel such as WeChat, Feishu, phone, or in-person.",
+          "maxLength": 40
+        },
+        "interrupted": {
+          "type": "boolean",
+          "description": "Whether this item was paused mid-way because an urgent task cut in."
+        },
+        "resumeNote": {
+          "type": "string",
+          "description": "Optional breadcrumb describing where the user left off when interrupted.",
+          "maxLength": 300
+        },
+        "interruptedAt": {
+          "type": "string",
+          "description": "ISO-8601 timestamp when the item was paused by an interruption, or empty string.",
+          "maxLength": 40
+        },
+        "remindAt": {
+          "type": "string",
+          "description": "Optional ISO-8601 follow-up or reminder timestamp, or empty string.",
+          "maxLength": 40
+        },
+        "steps": {
+          "type": "string",
+          "description": "Optional newline-delimited mini-checklist encoded as '[ ] text' or '[x] text'.",
+          "maxLength": 1500
+        },
+        "previousLane": {
+          "type": "string",
+          "description": "Lane before completion so undo restores the item accurately.",
+          "pattern": "^(|now|todo|watch)$"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 creation timestamp.",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO-8601 last modification timestamp.",
+          "maxLength": 40
+        },
+        "completedAt": {
+          "type": "string",
+          "description": "ISO-8601 completion timestamp, or empty string if active.",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "note",
+        "lane",
+        "kind",
+        "space",
+        "priority",
+        "person",
+        "source",
+        "interrupted",
+        "resumeNote",
+        "interruptedAt",
+        "remindAt",
+        "steps",
+        "previousLane",
+        "createdAt",
+        "updatedAt",
+        "completedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/items/{itemId}": {
+      "schema": "Item",
+      "description": "Owner-scoped unified tasks, focus items, interruptions, watch notes, and completed logs."
+    }
+  }
+}
