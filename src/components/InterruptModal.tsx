@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
-import { X, Zap } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import { Sparkles, X, Zap } from 'lucide-react';
 import type { CaptureItem, ItemSpace } from '../types';
+import { parseQuickCapture } from '../utils/parser';
 
 interface InterruptModalProps {
   currentItem: CaptureItem;
@@ -23,20 +24,29 @@ export function InterruptModal({
   onClose,
   onConfirm,
 }: InterruptModalProps) {
+  const [urgentRaw, setUrgentRaw] = useState('');
   const [resumeNote, setResumeNote] = useState(currentItem.resumeNote || '');
-  const [urgentTitle, setUrgentTitle] = useState('');
-  const [person, setPerson] = useState('');
-  const [space, setSpace] = useState<ItemSpace>(currentItem.space);
-  const [note, setNote] = useState('');
+
+  const parsedUrgent = useMemo(
+    () =>
+      parseQuickCapture(urgentRaw, {
+        space: currentItem.space,
+        priority: 'urgent',
+        lane: 'now',
+        manualLane: true,
+        manualPriority: true,
+      }),
+    [urgentRaw, currentItem.space]
+  );
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!urgentTitle.trim() || submitting) return;
+    if (!urgentRaw.trim() || submitting) return;
     await onConfirm(resumeNote.trim(), {
-      title: urgentTitle.trim(),
-      person: person.trim(),
-      space,
-      note: note.trim(),
+      title: parsedUrgent.title,
+      person: parsedUrgent.person,
+      space: parsedUrgent.space,
+      note: parsedUrgent.note,
     });
   }
 
@@ -54,10 +64,10 @@ export function InterruptModal({
         <div className="modal-header">
           <div>
             <h2 id="interrupt-modal-title" className="modal-title">
-              临时有急事插队
+              急事插队 · 2秒切过去
             </h2>
             <p className="modal-subtitle">
-              我会把当前任务挂起并保留断点，等你忙完急事，第一时间提醒你回来接着做。
+              正在做的「{currentItem.title.slice(0, 22)}」会自动挂起，忙完立刻提醒接回。
             </p>
           </div>
           <button
@@ -70,96 +80,44 @@ export function InterruptModal({
           </button>
         </div>
 
-        <div
-          style={{
-            padding: '10px 13px',
-            borderRadius: 'var(--radius-sm)',
-            background: 'var(--bg-subtle)',
-            fontSize: 13.5,
-          }}
-        >
-          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginBottom: 2 }}>
-            将暂时挂起：
-          </div>
-          <div style={{ fontWeight: 600 }}>{currentItem.title}</div>
-        </div>
-
         <div className="field-group">
-          <label className="field-label" htmlFor="interrupt-resume-note">
-            刚才停在哪里？（选填，5秒记一句防断片）
-          </label>
-          <input
-            id="interrupt-resume-note"
-            className="field-input"
-            type="text"
-            maxLength={300}
-            value={resumeNote}
-            onChange={(e) => setResumeNote(e.target.value)}
-            placeholder="例如：写到第3页预算表 / 刚核对完第2条需求"
-          />
-        </div>
-
-        <div className="field-group">
-          <label className="field-label" htmlFor="interrupt-urgent-title">
-            现在突然要处理的急事 *
-          </label>
           <input
             id="interrupt-urgent-title"
             className="field-input"
+            style={{ fontSize: 15.5, padding: '12px 14px' }}
             type="text"
             maxLength={200}
             required
             autoFocus
-            value={urgentTitle}
-            onChange={(e) => setUrgentTitle(e.target.value)}
-            placeholder="例如：立刻把测试账号发给客户"
+            value={urgentRaw}
+            onChange={(e) => setUrgentRaw(e.target.value)}
+            placeholder="突然来什么急事？（直接写，如：张总急要测试账号，回车即切）"
           />
-        </div>
-
-        <div className="field-row-2">
-          <div className="field-group">
-            <label className="field-label" htmlFor="interrupt-person">
-              谁找的你？（选填）
-            </label>
-            <input
-              id="interrupt-person"
-              className="field-input"
-              type="text"
-              maxLength={60}
-              value={person}
-              onChange={(e) => setPerson(e.target.value)}
-              placeholder="例如：王总 / 客服"
-            />
-          </div>
-          <div className="field-group">
-            <label className="field-label" htmlFor="interrupt-space">
-              归属
-            </label>
-            <select
-              id="interrupt-space"
-              className="field-select"
-              value={space}
-              onChange={(e) => setSpace(e.target.value as ItemSpace)}
-            >
-              <option value="work">工作</option>
-              <option value="life">生活</option>
-              <option value="general">通用</option>
-            </select>
-          </div>
+          {urgentRaw.trim() && (parsedUrgent.person || parsedUrgent.source) && (
+            <div className="smart-strip" style={{ marginTop: 2 }}>
+              <span className="smart-strip-lead">
+                <Sparkles size={11} /> 已识别
+              </span>
+              {parsedUrgent.person && (
+                <span className="smart-tag">@{parsedUrgent.person}</span>
+              )}
+              {parsedUrgent.source && (
+                <span className="smart-tag">{parsedUrgent.source}</span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="field-group">
-          <label className="field-label" htmlFor="interrupt-note">
-            补充信息（选填）
-          </label>
-          <textarea
-            id="interrupt-note"
-            className="field-textarea"
-            style={{ minHeight: 64 }}
-            maxLength={2000}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="可粘贴对方刚发来的关键消息"
+          <input
+            id="interrupt-resume-note"
+            className="field-input"
+            style={{ background: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+            type="text"
+            maxLength={300}
+            value={resumeNote}
+            onChange={(e) => setResumeNote(e.target.value)}
+            placeholder="选填：顺手记一句刚才停在哪里（比如：写到第3页数据）"
           />
         </div>
 
@@ -171,7 +129,7 @@ export function InterruptModal({
             id="interrupt-confirm-btn"
             type="submit"
             className="btn-primary"
-            disabled={!urgentTitle.trim() || submitting}
+            disabled={!urgentRaw.trim() || submitting}
           >
             <Zap size={14} />
             {submitting ? '切换中…' : '挂起当前并切过去'}

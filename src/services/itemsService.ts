@@ -117,6 +117,52 @@ export async function createItem(
   }
 }
 
+export async function createItemsBatch(
+  userId: string,
+  drafts: CaptureDraft[]
+): Promise<number> {
+  const validDrafts = drafts
+    .map((d) => ({ ...d, title: clip(d.title, 200) }))
+    .filter((d) => d.title.length > 0)
+    .slice(0, 12);
+  if (validDrafts.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  const batch = writeBatch(db);
+  for (const draft of validDrafts) {
+    const lane: ItemLane = draft.lane ?? 'todo';
+    const payload: ItemPayload = {
+      ownerId: userId,
+      title: draft.title,
+      note: clipPreserveNewlines(draft.note, 2000),
+      lane,
+      kind: draft.kind ?? (lane === 'watch' ? 'info' : 'action'),
+      space: draft.space ?? 'general',
+      priority: draft.priority ?? 'normal',
+      person: clip(draft.person, 60),
+      source: clip(draft.source, 40),
+      interrupted: false,
+      resumeNote: '',
+      interruptedAt: '',
+      remindAt: clip(draft.remindAt, 40),
+      steps: clipPreserveNewlines(draft.steps, 1500),
+      previousLane: '',
+      createdAt: now,
+      updatedAt: now,
+      completedAt: lane === 'done' ? now : '',
+    };
+    const ref = doc(collection(db, ITEMS_COLLECTION));
+    batch.set(ref, payload);
+  }
+
+  try {
+    await batch.commit();
+    return validDrafts.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, ITEMS_COLLECTION);
+  }
+}
+
 export async function updateItem(
   itemId: string,
   patch: Partial<Omit<ItemPayload, 'ownerId' | 'createdAt'>>

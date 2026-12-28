@@ -14,18 +14,20 @@ import {
   Eye,
   Flame,
   Home,
+  ListChecks,
   Mic,
   MicOff,
-  StickyNote,
+  Sparkles,
   Target,
   UserRound,
   X,
 } from 'lucide-react';
 import type { ItemKind, ItemLane, ItemPriority, ItemSpace } from '../types';
 import {
-  buildPresetRemindAt,
+  detectMultiItems,
   formatRemindLabel,
   parseQuickCapture,
+  parseSteps,
 } from '../utils/parser';
 
 interface SpeechRecognitionAlternativeLike {
@@ -70,7 +72,9 @@ export interface CaptureSubmitPayload {
   space: ItemSpace;
   priority: ItemPriority;
   person: string;
+  source: string;
   remindAt: string;
+  steps: string;
 }
 
 interface CaptureBarProps {
@@ -81,6 +85,7 @@ interface CaptureBarProps {
   submitting?: boolean;
   externalFocusTrigger?: number;
   onSubmit: (payload: CaptureSubmitPayload) => Promise<boolean>;
+  onSubmitBatch?: (payloads: CaptureSubmitPayload[]) => Promise<boolean>;
 }
 
 export function CaptureBar({
@@ -91,37 +96,54 @@ export function CaptureBar({
   submitting = false,
   externalFocusTrigger = 0,
   onSubmit,
+  onSubmitBatch,
 }: CaptureBarProps) {
   const [text, setText] = useState('');
-  const [note, setNote] = useState('');
-  const [showNote, setShowNote] = useState(false);
-  const [lane, setLane] = useState<ItemLane>(defaultLane);
-  const [kind, setKind] = useState<ItemKind>(defaultLane === 'watch' ? 'info' : 'action');
-  const [space, setSpace] = useState<ItemSpace>(defaultSpace);
-  const [priority, setPriority] = useState<ItemPriority>('normal');
-  const [remindAt, setRemindAt] = useState('');
-  const [remindPreset, setRemindPreset] = useState<'' | '2h' | 'tonight' | 'tomorrow9'>('');
+  const [overrideLane, setOverrideLane] = useState<ItemLane | null>(
+    defaultLane === 'watch' ? 'watch' : null
+  );
+  const [overrideKind, setOverrideKind] = useState<ItemKind | null>(
+    defaultLane === 'watch' ? 'info' : null
+  );
+  const [overrideSpace, setOverrideSpace] = useState<ItemSpace | null>(
+    defaultSpace !== 'general' ? defaultSpace : null
+  );
+  const [overridePriority, setOverridePriority] = useState<ItemPriority | null>(null);
+  const [dismissRemind, setDismissRemind] = useState(false);
+  const [dismissPerson, setDismissPerson] = useState(false);
   const [recording, setRecording] = useState(false);
 
-  const inputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
   useEffect(() => {
-    setSpace(defaultSpace);
+    setOverrideSpace(defaultSpace !== 'general' ? defaultSpace : null);
   }, [defaultSpace]);
 
   useEffect(() => {
+    setOverrideLane(defaultLane === 'watch' ? 'watch' : null);
+    setOverrideKind(defaultLane === 'watch' ? 'info' : null);
+  }, [defaultLane]);
+
+  useEffect(() => {
     if (autoFocus) {
-      inputRef.current?.focus();
+      textareaRef.current?.focus();
     }
   }, [autoFocus]);
 
   useEffect(() => {
     if (externalFocusTrigger > 0) {
-      inputRef.current?.focus();
+      textareaRef.current?.focus();
     }
   }, [externalFocusTrigger]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(180, Math.max(30, el.scrollHeight))}px`;
+  }, [text]);
 
   useEffect(() => {
     return () => {
@@ -129,63 +151,84 @@ export function CaptureBar({
     };
   }, []);
 
-  const parsed = useMemo(
-    () =>
-      parseQuickCapture(text, {
-        lane,
-        kind,
-        space,
-        priority,
-        remindAt,
-      }),
-    [text, lane, kind, space, priority, remindAt]
-  );
+  const parsed = useMemo(() => {
+    const res = parseQuickCapture(text, {
+      lane: overrideLane ?? 'todo',
+      kind: overrideKind ?? (overrideLane === 'watch' ? 'info' : 'action'),
+      space: overrideSpace ?? 'general',
+      priority: overridePriority ?? 'normal',
+      manualLane: overrideLane !== null,
+      manualSpace: overrideSpace !== null,
+      manualPriority: overridePriority !== null,
+    });
+    return {
+      ...res,
+      remindAt: dismissRemind ? '' : res.remindAt,
+      remindLabel: dismissRemind ? '' : res.remindLabel,
+      person: dismissPerson ? '' : res.person,
+    };
+  }, [
+    text,
+    overrideLane,
+    overrideKind,
+    overrideSpace,
+    overridePriority,
+    dismissRemind,
+    dismissPerson,
+  ]);
 
-  const hasAutoDetected =
-    text.trim().length > 0 &&
-    (parsed.person !== '' ||
-      parsed.lane !== lane ||
-      parsed.priority !== priority ||
-      parsed.space !== space ||
-      (parsed.remindAt !== '' && parsed.remindAt !== remindAt));
+  const multiItems = useMemo(() => {
+    if (!onSubmitBatch) return [];
+    return detectMultiItems(text, overrideSpace ?? 'general');
+  }, [text, overrideSpace, onSubmitBatch]);
 
-  function selectMode(nextLane: ItemLane, nextKind: ItemKind) {
-    setLane(nextLane);
-    setKind(nextKind);
+  const parsedStepCount = useMemo(() => parseSteps(parsed.steps).length, [parsed.steps]);
+
+  function resetAll() {
+    setText('');
+    setOverridePriority(null);
+    setDismissRemind(false);
+    setDismissPerson(false);
+    if (defaultLane !== 'watch') {
+      setOverrideLane(null);
+      setOverrideKind(null);
+    }
+    setOverrideSpace(defaultSpace !== 'general' ? defaultSpace : null);
+    textareaRef.current?.focus();
   }
 
-  function toggleRemind(preset: '2h' | 'tonight' | 'tomorrow9') {
-    if (remindPreset === preset) {
-      setRemindPreset('');
-      setRemindAt('');
-      return;
+  function cycleLane() {
+    if (parsed.lane === 'todo') {
+      setOverrideLane('now');
+      setOverrideKind('action');
+    } else if (parsed.lane === 'now') {
+      setOverrideLane('watch');
+      setOverrideKind('info');
+    } else if (parsed.lane === 'watch' && parsed.kind === 'info') {
+      setOverrideLane('watch');
+      setOverrideKind('waiting');
+    } else {
+      setOverrideLane('todo');
+      setOverrideKind('action');
     }
-    setRemindPreset(preset);
-    setRemindAt(buildPresetRemindAt(preset));
+  }
+
+  function cycleSpace() {
+    if (parsed.space === 'general') setOverrideSpace('work');
+    else if (parsed.space === 'work') setOverrideSpace('life');
+    else setOverrideSpace('general');
   }
 
   async function handlePaste() {
     try {
       const clipText = (await navigator.clipboard.readText()).trim();
       if (!clipText) return;
-      const lines = clipText
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      if (lines.length <= 1 && clipText.length <= 120) {
-        setText((prev) => (prev ? `${prev} ${clipText}` : clipText));
-      } else {
-        if (!text.trim()) {
-          setText(lines[0].slice(0, 120));
-          setNote(lines.slice(1).join('\n').slice(0, 2000));
-        } else {
-          setNote((prev) => (prev ? `${prev}\n${clipText}` : clipText).slice(0, 2000));
-        }
-        setShowNote(true);
-      }
-      inputRef.current?.focus();
+      setText((prev) => (prev ? `${prev}\n${clipText}` : clipText));
+      setDismissRemind(false);
+      setDismissPerson(false);
+      textareaRef.current?.focus();
     } catch {
-      inputRef.current?.focus();
+      textareaRef.current?.focus();
     }
   }
 
@@ -218,231 +261,280 @@ export function CaptureBar({
     }
   }
 
-  async function doSubmit() {
+  async function doSubmitSingle() {
     if (!text.trim() || submitting) return;
     const ok = await onSubmit({
       title: parsed.title,
-      note: note.trim(),
+      note: parsed.note,
       lane: parsed.lane,
       kind: parsed.kind,
       space: parsed.space,
       priority: parsed.priority,
       person: parsed.person,
+      source: parsed.source,
       remindAt: parsed.remindAt,
+      steps: parsed.steps,
     });
-    if (ok) {
-      setText('');
-      setNote('');
-      setShowNote(false);
-      setPriority('normal');
-      setRemindAt('');
-      setRemindPreset('');
-      if (defaultLane !== 'watch') {
-        setLane('todo');
-        setKind('action');
-      }
-      inputRef.current?.focus();
-    }
+    if (ok) resetAll();
+  }
+
+  async function doSubmitMulti() {
+    if (!onSubmitBatch || multiItems.length < 2 || submitting) return;
+    const payloads: CaptureSubmitPayload[] = multiItems.map((m) => ({
+      title: m.title,
+      note: m.note,
+      lane: m.lane,
+      kind: m.kind,
+      space: m.space,
+      priority: m.priority,
+      person: m.person,
+      source: m.source,
+      remindAt: m.remindAt,
+      steps: m.steps,
+    }));
+    const ok = await onSubmitBatch(payloads);
+    if (ok) resetAll();
   }
 
   function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
-    void doSubmit();
+    void doSubmitSingle();
   }
 
-  function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      void doSubmit();
+      void doSubmitSingle();
     }
   }
 
+  const lanePillLabel =
+    parsed.lane === 'now'
+      ? '此刻做'
+      : parsed.lane === 'watch'
+      ? parsed.kind === 'waiting'
+        ? '等回复'
+        : '留意'
+      : '待做';
+
+  const hasTyped = text.trim().length > 0;
+
   return (
-    <form className="capture-box" onSubmit={handleFormSubmit} aria-label="随手记一笔">
-      <div className="capture-top-row">
-        <input
+    <form className="capture-box" onSubmit={handleFormSubmit} aria-label="自由快记">
+      <div className="capture-top-row" style={{ alignItems: 'flex-start' }}>
+        <textarea
           id={inputId}
-          ref={inputRef}
-          className="capture-input"
-          type="text"
-          maxLength={200}
+          ref={textareaRef}
+          className="capture-input capture-textarea"
+          rows={1}
+          maxLength={2200}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (!e.target.value.trim()) {
+              setDismissRemind(false);
+              setDismissPerson(false);
+            }
+          }}
           onKeyDown={handleKeyDown}
-          placeholder="随手记一笔…（支持 @人名 #工作 留意： 明天 !）"
-          autoComplete="off"
+          placeholder="想到什么直接说、写、或粘贴一整段聊天… 回车秒接住"
         />
-        {text.trim() && (
+
+        <div className="capture-submit-group">
+          {hasTyped && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={resetAll}
+              aria-label="清空输入"
+              title="清空"
+            >
+              <X size={16} />
+            </button>
+          )}
           <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setText('')}
-            aria-label="清空输入"
-            title="清空"
+            id={`${inputId}-submit`}
+            type="submit"
+            className="btn-primary"
+            disabled={!hasTyped || submitting}
           >
-            <X size={16} />
+            <span>{submitting ? '接住中…' : '记下来'}</span>
+            <CornerDownLeft size={14} />
           </button>
-        )}
-        <button
-          id={`${inputId}-submit`}
-          type="submit"
-          className="btn-primary"
-          disabled={!text.trim() || submitting}
-        >
-          <span>{submitting ? '保存中…' : '记下来'}</span>
-          <CornerDownLeft size={14} />
-        </button>
+        </div>
       </div>
 
-      {hasAutoDetected && (
-        <div className="capture-preview-pills" aria-live="polite">
-          <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>已自动识别：</span>
-          {parsed.lane === 'now' && parsed.lane !== lane && (
-            <span className="parsed-pill">放入此刻在做</span>
-          )}
-          {parsed.lane === 'watch' && parsed.lane !== lane && (
-            <span className="parsed-pill">
-              {parsed.kind === 'waiting' ? '放入等回复' : '放入留意'}
-            </span>
-          )}
-          {parsed.priority === 'urgent' && parsed.priority !== priority && (
-            <span className="parsed-pill">标记紧急</span>
-          )}
-          {parsed.person && (
-            <span className="parsed-pill">
-              <UserRound size={11} /> @{parsed.person}
-            </span>
-          )}
-          {parsed.space !== space && (
-            <span className="parsed-pill">
+      {/* Live AI Smart Understanding Pills — clickable to adjust, zero form fields */}
+      {hasTyped && (
+        <div className="smart-strip" aria-live="polite">
+          <span className="smart-strip-lead">
+            <Sparkles size={12} /> 自动归类
+          </span>
+
+          <button
+            type="button"
+            className={`smart-tag ${
+              parsed.lane === 'watch' ? 'amber' : 'pine'
+            }`}
+            onClick={cycleLane}
+            title="点击切换放入位置"
+          >
+            {parsed.lane === 'now' ? <Target size={11} /> : null}
+            {parsed.lane === 'watch' ? <Eye size={11} /> : null}
+            {lanePillLabel}
+          </button>
+
+          {parsed.priority === 'urgent' ? (
+            <button
+              type="button"
+              className="smart-tag urgent"
+              onClick={() => setOverridePriority('normal')}
+              title="点击取消紧急"
+            >
+              <Flame size={11} /> 急 ×
+            </button>
+          ) : null}
+
+          {parsed.space !== 'general' ? (
+            <button
+              type="button"
+              className={`smart-tag ${parsed.space === 'work' ? 'work' : 'life'}`}
+              onClick={cycleSpace}
+              title="点击切换工作/生活/通用"
+            >
+              {parsed.space === 'work' ? <Briefcase size={11} /> : <Home size={11} />}
               {parsed.space === 'work' ? '工作' : '生活'}
+            </button>
+          ) : null}
+
+          {parsed.person ? (
+            <button
+              type="button"
+              className="smart-tag"
+              onClick={() => setDismissPerson(true)}
+              title="点击移除相关人"
+            >
+              <UserRound size={11} /> @{parsed.person} ×
+            </button>
+          ) : null}
+
+          {parsed.source ? (
+            <span className="smart-tag">{parsed.source}</span>
+          ) : null}
+
+          {parsed.remindAt ? (
+            <button
+              type="button"
+              className="smart-tag amber"
+              onClick={() => setDismissRemind(true)}
+              title="点击取消提醒时间"
+            >
+              <Bell size={11} /> {parsed.remindLabel || formatRemindLabel(parsed.remindAt)} ×
+            </button>
+          ) : null}
+
+          {parsedStepCount > 0 ? (
+            <span className="smart-tag pine">
+              <ListChecks size={11} /> 自动拆出 {parsedStepCount} 步
             </span>
-          )}
-          {parsed.remindLabel && parsed.remindAt !== remindAt && (
-            <span className="parsed-pill">
-              <Bell size={11} /> {parsed.remindLabel}
-            </span>
-          )}
+          ) : null}
         </div>
       )}
 
-      {showNote && (
-        <textarea
-          id={`${inputId}-note`}
-          className="capture-note-area"
-          maxLength={2000}
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="粘贴聊天记录、关键细节、链接或补充上下文（选填）"
-        />
+      {/* Multi-item brain dump auto-split suggestion */}
+      {multiItems.length >= 2 && (
+        <div className="split-suggest-card">
+          <div className="split-suggest-head">
+            <span className="split-suggest-title">
+              <Sparkles size={13} /> 识别到 {multiItems.length} 件独立事项
+            </span>
+            <button
+              id={`${inputId}-split-submit`}
+              type="button"
+              className="btn-primary"
+              style={{ padding: '5px 11px', fontSize: 12.5 }}
+              disabled={submitting}
+              onClick={() => void doSubmitMulti()}
+            >
+              一键拆成 {multiItems.length} 条全接住
+            </button>
+          </div>
+          <ul className="split-preview-list">
+            {multiItems.slice(0, 4).map((m, i) => (
+              <li key={`${m.title}-${i}`}>
+                <span className={`split-badge ${m.lane === 'watch' ? 'amber' : 'pine'}`}>
+                  {m.lane === 'now'
+                    ? '此刻'
+                    : m.lane === 'watch'
+                    ? m.kind === 'waiting'
+                      ? '等回复'
+                      : '留意'
+                    : '待做'}
+                </span>
+                <span className="split-item-text">{m.title}</span>
+                {m.person && <span className="split-meta">@{m.person}</span>}
+                {m.remindLabel && <span className="split-meta">{m.remindLabel}</span>}
+              </li>
+            ))}
+            {multiItems.length > 4 && (
+              <li style={{ color: 'var(--ink-muted)' }}>
+                还有 {multiItems.length - 4} 条…
+              </li>
+            )}
+          </ul>
+        </div>
       )}
 
-      <div className="capture-toolbar">
+      {/* Minimal, calm utility bar */}
+      <div className="capture-calm-bar">
         <div className="capture-chips">
           <button
             type="button"
-            className={`chip ${lane === 'todo' ? 'active-pine' : ''}`}
-            onClick={() => selectMode('todo', 'action')}
-          >
-            待做
-          </button>
-          <button
-            type="button"
-            className={`chip ${lane === 'now' ? 'active-pine' : ''}`}
-            onClick={() => selectMode('now', 'action')}
+            className={`chip ${parsed.lane === 'now' ? 'active-pine' : ''}`}
+            onClick={() => {
+              if (parsed.lane === 'now') {
+                setOverrideLane('todo');
+                setOverrideKind('action');
+              } else {
+                setOverrideLane('now');
+                setOverrideKind('action');
+              }
+            }}
           >
             <Target size={12} /> 此刻做
           </button>
           <button
             type="button"
-            className={`chip ${lane === 'watch' && kind === 'info' ? 'active-amber' : ''}`}
-            onClick={() => selectMode('watch', 'info')}
+            className={`chip ${parsed.lane === 'watch' ? 'active-amber' : ''}`}
+            onClick={() => {
+              if (parsed.lane === 'watch') {
+                setOverrideLane('todo');
+                setOverrideKind('action');
+              } else {
+                setOverrideLane('watch');
+                setOverrideKind('info');
+              }
+            }}
           >
-            <Eye size={12} /> 留意
+            <Eye size={12} /> 留意/等回复
           </button>
           <button
             type="button"
-            className={`chip ${lane === 'watch' && kind === 'waiting' ? 'active-amber' : ''}`}
-            onClick={() => selectMode('watch', 'waiting')}
-          >
-            <UserRound size={12} /> 等回复
-          </button>
-
-          <span className="chip-divider" aria-hidden="true" />
-
-          <button
-            type="button"
-            className={`chip ${space === 'work' ? 'active-work' : ''}`}
-            onClick={() => setSpace(space === 'work' ? 'general' : 'work')}
-          >
-            <Briefcase size={12} /> 工作
-          </button>
-          <button
-            type="button"
-            className={`chip ${space === 'life' ? 'active-life' : ''}`}
-            onClick={() => setSpace(space === 'life' ? 'general' : 'life')}
-          >
-            <Home size={12} /> 生活
-          </button>
-          <button
-            type="button"
-            className={`chip ${priority === 'urgent' ? 'active-urgent' : ''}`}
-            onClick={() => setPriority(priority === 'urgent' ? 'normal' : 'urgent')}
+            className={`chip ${parsed.priority === 'urgent' ? 'active-urgent' : ''}`}
+            onClick={() =>
+              setOverridePriority(parsed.priority === 'urgent' ? 'normal' : 'urgent')
+            }
           >
             <Flame size={12} /> 急
           </button>
-
-          <span className="chip-divider" aria-hidden="true" />
-
-          <button
-            type="button"
-            className={`chip ${remindPreset === '2h' ? 'active-amber' : ''}`}
-            onClick={() => toggleRemind('2h')}
-            title="2小时后提醒"
-          >
-            <Bell size={12} /> 2h后
-          </button>
-          <button
-            type="button"
-            className={`chip ${remindPreset === 'tonight' ? 'active-amber' : ''}`}
-            onClick={() => toggleRemind('tonight')}
-            title="今天傍晚提醒"
-          >
-            今晚
-          </button>
-          <button
-            type="button"
-            className={`chip ${remindPreset === 'tomorrow9' ? 'active-amber' : ''}`}
-            onClick={() => toggleRemind('tomorrow9')}
-            title="明天上午9点提醒"
-          >
-            明早
-          </button>
-          {remindAt && !remindPreset && (
-            <button
-              type="button"
-              className="chip active-amber"
-              onClick={() => setRemindAt('')}
-            >
-              {formatRemindLabel(remindAt)} ×
-            </button>
-          )}
         </div>
 
-        <div className="capture-right">
-          <button
-            type="button"
-            className={`chip ${showNote || note ? 'active-pine' : ''}`}
-            onClick={() => setShowNote((v) => !v)}
-            title="添加备注或粘贴原文"
-          >
-            <StickyNote size={12} /> 备注
-          </button>
+        <div className="capture-right-inline">
           <button
             type="button"
             className="chip"
             onClick={() => void handlePaste()}
-            title="从剪贴板一键粘贴"
+            title="粘贴整段聊天消息自动理解"
           >
             <ClipboardPaste size={12} /> 粘贴
           </button>
@@ -451,7 +543,7 @@ export function CaptureBar({
               type="button"
               className={`chip ${recording ? 'recording' : ''}`}
               onClick={toggleVoice}
-              title={recording ? '停止语音输入' : '语音快记'}
+              title={recording ? '停止语音听写' : '语音快记'}
             >
               {recording ? <MicOff size={12} /> : <Mic size={12} />}
               {recording ? '听写中…' : '语音'}

@@ -1,5 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Bell, Check, Plus, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  Bell,
+  Briefcase,
+  Check,
+  CornerDownLeft,
+  Eye,
+  Flame,
+  Home,
+  MessageSquare,
+  Plus,
+  Sparkles,
+  Trash2,
+  UserRound,
+  X,
+} from 'lucide-react';
 import type {
   CaptureItem,
   ItemKind,
@@ -9,112 +23,256 @@ import type {
   StepEntry,
 } from '../types';
 import {
+  applyNaturalCommand,
   buildPresetRemindAt,
+  formatRelativeTime,
+  formatRemindLabel,
   parseSteps,
   serializeSteps,
+  smartExtractFromItem,
   toDateTimeLocalValue,
 } from '../utils/parser';
 
 interface DetailDrawerProps {
   item: CaptureItem;
-  saving: boolean;
-  onClose: () => void;
-  onSave: (
+  onAutoSave: (
     itemId: string,
-    patch: {
-      title: string;
-      note: string;
-      lane: ItemLane;
-      kind: ItemKind;
-      space: ItemSpace;
-      priority: ItemPriority;
-      person: string;
-      source: string;
-      resumeNote: string;
-      remindAt: string;
-      steps: string;
-      completedAt: string;
-      interrupted: boolean;
-      interruptedAt: string;
-    }
+    patch: Partial<Omit<CaptureItem, 'id' | 'ownerId' | 'createdAt'>>
   ) => Promise<void>;
   onDelete: (item: CaptureItem) => Promise<void>;
+  onClose: () => void;
 }
 
-const SOURCE_PRESETS = ['微信', '飞书', '钉钉', '电话', '当面', '邮件', '生活'];
+const LANE_OPTIONS: Array<{ value: ItemLane; label: string }> = [
+  { value: 'now', label: '此刻做' },
+  { value: 'todo', label: '待做' },
+  { value: 'watch', label: '留意' },
+  { value: 'done', label: '已完成' },
+];
+
+const QUICK_SOURCES = ['微信', '飞书', '钉钉', '电话', '当面', '邮件'];
 
 export function DetailDrawer({
   item,
-  saving,
-  onClose,
-  onSave,
+  onAutoSave,
   onDelete,
+  onClose,
 }: DetailDrawerProps) {
   const [title, setTitle] = useState(item.title);
   const [note, setNote] = useState(item.note);
-  const [lane, setLane] = useState<ItemLane>(item.lane);
-  const [kind, setKind] = useState<ItemKind>(item.kind);
-  const [space, setSpace] = useState<ItemSpace>(item.space);
-  const [priority, setPriority] = useState<ItemPriority>(item.priority);
-  const [person, setPerson] = useState(item.person);
-  const [source, setSource] = useState(item.source);
   const [resumeNote, setResumeNote] = useState(item.resumeNote);
-  const [remindLocal, setRemindLocal] = useState(toDateTimeLocalValue(item.remindAt));
   const [steps, setSteps] = useState<StepEntry[]>(() => parseSteps(item.steps));
   const [newStep, setNewStep] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const [commandText, setCommandText] = useState('');
+  const [commandFeedback, setCommandFeedback] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState<'saved' | 'saving'>('saved');
+
+  // Lightweight inline micro-popovers (never shown as permanent form boxes!)
+  const [showRemindPicker, setShowRemindPicker] = useState(false);
+  const [showPersonInput, setShowPersonInput] = useState(false);
+  const [personDraft, setPersonDraft] = useState(item.person);
+  const [showSourcePicker, setShowSourcePicker] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState(item.source);
+
+  const debounceRef = useRef<number | null>(null);
+  const dirtyTextRef = useRef(false);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+
+  // Sync local text buffers only when switching to a different item or external updates while clean
   useEffect(() => {
     setTitle(item.title);
     setNote(item.note);
-    setLane(item.lane);
-    setKind(item.kind);
-    setSpace(item.space);
-    setPriority(item.priority);
-    setPerson(item.person);
-    setSource(item.source);
     setResumeNote(item.resumeNote);
-    setRemindLocal(toDateTimeLocalValue(item.remindAt));
     setSteps(parseSteps(item.steps));
-    setConfirmDelete(false);
-  }, [item]);
+    setPersonDraft(item.person);
+    setSourceDraft(item.source);
+    dirtyTextRef.current = false;
+  }, [item.id, item.steps, item.person, item.source]);
 
-  function addStep() {
-    const t = newStep.trim();
-    if (!t) return;
-    setSteps((prev) => [...prev, { id: `new-${Date.now()}`, text: t, done: false }]);
-    setNewStep('');
+  useEffect(() => {
+    if (!dirtyTextRef.current) {
+      setTitle(item.title);
+      setNote(item.note);
+      setResumeNote(item.resumeNote);
+    }
+  }, [item.title, item.note, item.resumeNote]);
+
+  // Auto-resize title & note like a fluid document
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [title]);
+
+  useEffect(() => {
+    const el = noteRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(120, el.scrollHeight)}px`;
+  }, [note]);
+
+  const commitPatch = useCallback(
+    async (patch: Partial<Omit<CaptureItem, 'id' | 'ownerId' | 'createdAt'>>) => {
+      setSyncState('saving');
+      try {
+        await onAutoSave(item.id, patch);
+      } finally {
+        setSyncState('saved');
+      }
+    },
+    [item.id, onAutoSave]
+  );
+
+  const flushTextChanges = useCallback(() => {
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    if (!dirtyTextRef.current) return;
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return;
+    dirtyTextRef.current = false;
+    void commitPatch({
+      title: cleanTitle,
+      note: note.trim(),
+      resumeNote: resumeNote.trim(),
+    });
+  }, [title, note, resumeNote, commitPatch]);
+
+  const scheduleTextSave = useCallback(() => {
+    dirtyTextRef.current = true;
+    setSyncState('saving');
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+    }
+    debounceRef.current = window.setTimeout(() => {
+      flushTextChanges();
+    }, 480);
+  }, [flushTextChanges]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) {
+        window.clearTimeout(debounceRef.current);
+      }
+    };
+  }, []);
+
+  function handleSafeClose() {
+    flushTextChanges();
+    onClose();
   }
 
-  function applyPreset(preset: '2h' | 'tonight' | 'tomorrow9') {
-    setRemindLocal(toDateTimeLocalValue(buildPresetRemindAt(preset)));
-  }
+  // Detect whether prose has unextracted metadata/steps we can organize in 1 tap
+  const extractSuggestion = useMemo(
+    () =>
+      smartExtractFromItem({
+        ...item,
+        title,
+        note,
+      }),
+    [item, title, note]
+  );
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!title.trim() || saving) return;
+  async function handleLaneSwitch(nextLane: ItemLane) {
     const nowIso = new Date().toISOString();
-    const remindAt = remindLocal ? new Date(remindLocal).toISOString() : '';
-    const isNowOrDone = lane === 'now' || lane === 'done';
+    const isNowOrDone = nextLane === 'now' || nextLane === 'done';
     const nextInterrupted = isNowOrDone ? false : item.interrupted;
     const nextInterruptedAt = nextInterrupted ? item.interruptedAt || nowIso : '';
-    const nextCompletedAt = lane === 'done' ? item.completedAt || nowIso : '';
-    await onSave(item.id, {
-      title: title.trim(),
-      note: note.trim(),
-      lane,
-      kind,
-      space,
-      priority,
-      person: person.trim(),
-      source: source.trim(),
-      resumeNote: resumeNote.trim(),
-      remindAt,
-      steps: serializeSteps(steps),
+    const nextCompletedAt = nextLane === 'done' ? item.completedAt || nowIso : '';
+    const nextKind: ItemKind =
+      nextLane === 'watch' && item.kind === 'action' ? 'info' : item.kind;
+    await commitPatch({
+      lane: nextLane,
+      kind: nextKind,
       completedAt: nextCompletedAt,
       interrupted: nextInterrupted,
       interruptedAt: nextInterruptedAt,
     });
+  }
+
+  async function toggleUrgent() {
+    const next: ItemPriority = item.priority === 'urgent' ? 'normal' : 'urgent';
+    await commitPatch({ priority: next });
+  }
+
+  async function cycleSpace() {
+    const next: ItemSpace =
+      item.space === 'general' ? 'work' : item.space === 'work' ? 'life' : 'general';
+    await commitPatch({ space: next });
+  }
+
+  async function toggleWatchKind() {
+    const next: ItemKind = item.kind === 'waiting' ? 'info' : 'waiting';
+    await commitPatch({ kind: next });
+  }
+
+  async function setRemind(iso: string) {
+    setShowRemindPicker(false);
+    await commitPatch({ remindAt: iso });
+  }
+
+  async function commitPerson(val: string) {
+    setShowPersonInput(false);
+    await commitPatch({ person: val.trim() });
+  }
+
+  async function commitSource(val: string) {
+    setShowSourcePicker(false);
+    await commitPatch({ source: val.trim() });
+  }
+
+  async function toggleStepAt(index: number) {
+    const next = steps.map((s, i) => (i === index ? { ...s, done: !s.done } : s));
+    setSteps(next);
+    await commitPatch({ steps: serializeSteps(next) });
+  }
+
+  async function removeStepAt(index: number) {
+    const next = steps.filter((_, i) => i !== index);
+    setSteps(next);
+    await commitPatch({ steps: serializeSteps(next) });
+  }
+
+  async function addNewStep() {
+    const t = newStep.trim();
+    if (!t) return;
+    const next = [...steps, { id: `st-${Date.now()}`, text: t, done: false }];
+    setSteps(next);
+    setNewStep('');
+    await commitPatch({ steps: serializeSteps(next) });
+  }
+
+  async function handleSmartExtract() {
+    if (!extractSuggestion) return;
+    flushTextChanges();
+    await commitPatch(extractSuggestion.patch);
+    setCommandFeedback(`已自动整理：${extractSuggestion.summary.join(' · ')}`);
+    window.setTimeout(() => setCommandFeedback(null), 3200);
+  }
+
+  async function handleCommandSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!commandText.trim()) return;
+    const result = applyNaturalCommand(
+      { ...item, title, note, steps: serializeSteps(steps) },
+      commandText
+    );
+    if (!result) return;
+    setCommandText('');
+    if (result.patch.note !== undefined) {
+      setNote(result.patch.note);
+      dirtyTextRef.current = false;
+    }
+    if (result.patch.steps !== undefined) {
+      setSteps(parseSteps(result.patch.steps));
+    }
+    await commitPatch(result.patch);
+    setCommandFeedback(`已更新：${result.summary.join(' · ')}`);
+    window.setTimeout(() => setCommandFeedback(null), 3200);
   }
 
   return (
@@ -122,227 +280,355 @@ export function DetailDrawer({
       className="drawer-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="detail-drawer-title"
+      aria-label="自由事项画布"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleSafeClose();
       }}
     >
-      <form className="drawer-panel" onSubmit={handleSubmit}>
-        <div className="drawer-head">
-          <h2 id="detail-drawer-title" className="modal-title" style={{ fontSize: 16 }}>
-            事项详情
-          </h2>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onClose}
-            aria-label="关闭详情"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="drawer-body">
-          <div className="field-group">
-            <label className="field-label" htmlFor="drawer-title">
-              事项内容
-            </label>
-            <input
-              id="drawer-title"
-              className="field-input"
-              type="text"
-              maxLength={200}
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </div>
-
-          <div className="field-row-2">
-            <div className="field-group">
-              <label className="field-label" htmlFor="drawer-lane">
-                所在状态
-              </label>
-              <select
-                id="drawer-lane"
-                className="field-select"
-                value={lane}
-                onChange={(e) => setLane(e.target.value as ItemLane)}
-              >
-                <option value="now">此刻在做</option>
-                <option value="todo">待做清单</option>
-                <option value="watch">留意 / 等回复</option>
-                <option value="done">已完成</option>
-              </select>
-            </div>
-
-            <div className="field-group">
-              <label className="field-label" htmlFor="drawer-kind">
-                性质
-              </label>
-              <select
-                id="drawer-kind"
-                className="field-select"
-                value={kind}
-                onChange={(e) => setKind(e.target.value as ItemKind)}
-              >
-                <option value="action">需要处理</option>
-                <option value="info">留意信息</option>
-                <option value="waiting">等人回复</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="field-row-2">
-            <div className="field-group">
-              <label className="field-label" htmlFor="drawer-space">
-                归类
-              </label>
-              <select
-                id="drawer-space"
-                className="field-select"
-                value={space}
-                onChange={(e) => setSpace(e.target.value as ItemSpace)}
-              >
-                <option value="general">通用</option>
-                <option value="work">工作</option>
-                <option value="life">生活</option>
-              </select>
-            </div>
-
-            <div className="field-group">
-              <label className="field-label" htmlFor="drawer-priority">
-                轻重缓急
-              </label>
-              <select
-                id="drawer-priority"
-                className="field-select"
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as ItemPriority)}
-              >
-                <option value="urgent">马上处理（急）</option>
-                <option value="normal">正常</option>
-                <option value="low">不急 / 稍后</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="field-row-2">
-            <div className="field-group">
-              <label className="field-label" htmlFor="drawer-person">
-                相关人（谁找我 / 等谁）
-              </label>
-              <input
-                id="drawer-person"
-                className="field-input"
-                type="text"
-                maxLength={60}
-                value={person}
-                onChange={(e) => setPerson(e.target.value)}
-                placeholder="例如：张经理"
-              />
-            </div>
-
-            <div className="field-group">
-              <label className="field-label" htmlFor="drawer-source">
-                信息来源
-              </label>
-              <input
-                id="drawer-source"
-                className="field-input"
-                type="text"
-                maxLength={40}
-                value={source}
-                onChange={(e) => setSource(e.target.value)}
-                placeholder="例如：微信 / 飞书"
-              />
-            </div>
-          </div>
-
-          <div className="capture-chips" aria-label="快捷来源选择">
-            {SOURCE_PRESETS.map((src) => (
+      <div className="drawer-panel fluid-canvas">
+        {/* Top Slim Status & Sync Bar */}
+        <div className="canvas-topbar">
+          <div className="canvas-lane-pills" role="group" aria-label="快捷切换状态">
+            {LANE_OPTIONS.map((opt) => (
               <button
-                key={src}
+                key={opt.value}
                 type="button"
-                className={`chip ${source === src ? 'active-pine' : ''}`}
-                onClick={() => setSource(source === src ? '' : src)}
+                className={`canvas-lane-btn ${item.lane === opt.value ? 'active' : ''}`}
+                onClick={() => void handleLaneSwitch(opt.value)}
               >
-                {src}
+                {opt.label}
               </button>
             ))}
           </div>
 
-          <div className="field-group">
-            <label className="field-label" htmlFor="drawer-remind">
-              <Bell size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-              回看 / 提醒时间
-            </label>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="canvas-top-right">
+            <span className="autosave-badge">
+              {syncState === 'saving' ? '同步中…' : '已自动保存'}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ color: 'var(--ink-muted)' }}
+              onClick={() => void onDelete(item)}
+              aria-label="删除此事项"
+              title="删除（删除后不可恢复）"
+            >
+              <Trash2 size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleSafeClose}
+              aria-label="关闭"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Freeform Paper Body */}
+        <div className="canvas-body">
+          {/* Borderless Hero Title */}
+          <textarea
+            id="canvas-title-input"
+            ref={titleRef}
+            className="canvas-hero-title"
+            rows={1}
+            maxLength={200}
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              scheduleTextSave();
+            }}
+            onBlur={flushTextChanges}
+            placeholder="写下这件事…"
+          />
+
+          {/* Single Compact Interactive Tag Ribbon — zero dropdowns */}
+          <div className="canvas-tag-ribbon">
+            <button
+              type="button"
+              className={`chip ${item.priority === 'urgent' ? 'active-urgent' : ''}`}
+              onClick={() => void toggleUrgent()}
+            >
+              <Flame size={12} />
+              {item.priority === 'urgent' ? '急' : '标急'}
+            </button>
+
+            <button
+              type="button"
+              className={`chip ${
+                item.space === 'work'
+                  ? 'active-work'
+                  : item.space === 'life'
+                  ? 'active-life'
+                  : ''
+              }`}
+              onClick={() => void cycleSpace()}
+              title="点击切换工作/生活/通用"
+            >
+              {item.space === 'life' ? <Home size={12} /> : <Briefcase size={12} />}
+              {item.space === 'work' ? '工作' : item.space === 'life' ? '生活' : '通用'}
+            </button>
+
+            {item.lane === 'watch' && (
+              <button
+                type="button"
+                className="chip active-amber"
+                onClick={() => void toggleWatchKind()}
+                title="点击在「留意信息」和「等回复」间切换"
+              >
+                <Eye size={12} />
+                {item.kind === 'waiting' ? '等回复' : '留意信息'}
+              </button>
+            )}
+
+            {/* Reminder pill */}
+            <button
+              type="button"
+              className={`chip ${item.remindAt ? 'active-amber' : ''}`}
+              onClick={() => {
+                setShowRemindPicker((v) => !v);
+                setShowPersonInput(false);
+                setShowSourcePicker(false);
+              }}
+            >
+              <Bell size={12} />
+              {item.remindAt ? formatRemindLabel(item.remindAt) : '+ 提醒'}
+            </button>
+
+            {/* Person pill */}
+            {item.person && !showPersonInput ? (
+              <button
+                type="button"
+                className="chip active-pine"
+                onClick={() => {
+                  setPersonDraft(item.person);
+                  setShowPersonInput(true);
+                  setShowRemindPicker(false);
+                  setShowSourcePicker(false);
+                }}
+              >
+                <UserRound size={12} /> @{item.person}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="chip"
+                onClick={() => {
+                  setShowPersonInput((v) => !v);
+                  setShowRemindPicker(false);
+                  setShowSourcePicker(false);
+                }}
+              >
+                <UserRound size={12} /> + 人
+              </button>
+            )}
+
+            {/* Source pill */}
+            {item.source && !showSourcePicker ? (
+              <button
+                type="button"
+                className="chip"
+                onClick={() => {
+                  setSourceDraft(item.source);
+                  setShowSourcePicker(true);
+                  setShowRemindPicker(false);
+                  setShowPersonInput(false);
+                }}
+              >
+                <MessageSquare size={12} /> {item.source}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="chip"
+                onClick={() => {
+                  setShowSourcePicker((v) => !v);
+                  setShowRemindPicker(false);
+                  setShowPersonInput(false);
+                }}
+              >
+                <MessageSquare size={12} /> + 来源
+              </button>
+            )}
+          </div>
+
+          {/* Inline Micro-Popovers (only open when tapped) */}
+          {showRemindPicker && (
+            <div className="inline-popover-strip">
+              <button
+                type="button"
+                className="chip"
+                onClick={() => void setRemind(buildPresetRemindAt('30m'))}
+              >
+                30分钟后
+              </button>
+              <button
+                type="button"
+                className="chip"
+                onClick={() => void setRemind(buildPresetRemindAt('2h'))}
+              >
+                2小时后
+              </button>
+              <button
+                type="button"
+                className="chip"
+                onClick={() => void setRemind(buildPresetRemindAt('tonight'))}
+              >
+                今晚 18:00
+              </button>
+              <button
+                type="button"
+                className="chip"
+                onClick={() => void setRemind(buildPresetRemindAt('tomorrow9'))}
+              >
+                明早 09:00
+              </button>
               <input
-                id="drawer-remind"
-                className="field-input"
                 type="datetime-local"
-                value={remindLocal}
-                onChange={(e) => setRemindLocal(e.target.value)}
+                className="micro-date-input"
+                value={toDateTimeLocalValue(item.remindAt)}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    void setRemind(new Date(e.target.value).toISOString());
+                  }
+                }}
               />
-              {remindLocal && (
+              {item.remindAt && (
                 <button
                   type="button"
                   className="btn-ghost"
-                  onClick={() => setRemindLocal('')}
+                  style={{ fontSize: 12, padding: '3px 8px' }}
+                  onClick={() => void setRemind('')}
                 >
                   清除
                 </button>
               )}
             </div>
-            <div className="capture-chips" style={{ marginTop: 4 }}>
-              <button type="button" className="chip" onClick={() => applyPreset('2h')}>
-                2小时后
+          )}
+
+          {showPersonInput && (
+            <div className="inline-popover-strip">
+              <input
+                type="text"
+                className="micro-inline-input"
+                maxLength={60}
+                autoFocus
+                value={personDraft}
+                onChange={(e) => setPersonDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitPerson(personDraft);
+                  }
+                }}
+                placeholder="输入相关人名字，回车保存"
+              />
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => void commitPerson(personDraft)}
+              >
+                确定
               </button>
-              <button type="button" className="chip" onClick={() => applyPreset('tonight')}>
-                今晚 18:00
-              </button>
-              <button type="button" className="chip" onClick={() => applyPreset('tomorrow9')}>
-                明早 09:00
-              </button>
+              {item.person && (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  style={{ fontSize: 12, padding: '3px 8px' }}
+                  onClick={() => void commitPerson('')}
+                >
+                  清除
+                </button>
+              )}
             </div>
-          </div>
+          )}
 
-          <div className="field-group">
-            <label className="field-label" htmlFor="drawer-resume">
-              中断断点备忘（停在哪里了）
-            </label>
-            <input
-              id="drawer-resume"
-              className="field-input"
-              type="text"
-              maxLength={300}
-              value={resumeNote}
-              onChange={(e) => setResumeNote(e.target.value)}
-              placeholder="选填：记录当前做到哪一步，方便被打断后秒接上"
-            />
-          </div>
+          {showSourcePicker && (
+            <div className="inline-popover-strip">
+              {QUICK_SOURCES.map((src) => (
+                <button
+                  key={src}
+                  type="button"
+                  className={`chip ${item.source === src ? 'active-pine' : ''}`}
+                  onClick={() => void commitSource(item.source === src ? '' : src)}
+                >
+                  {src}
+                </button>
+              ))}
+              <input
+                type="text"
+                className="micro-inline-input"
+                style={{ width: 110 }}
+                maxLength={40}
+                value={sourceDraft}
+                onChange={(e) => setSourceDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitSource(sourceDraft);
+                  }
+                }}
+                placeholder="自定义来源"
+              />
+            </div>
+          )}
 
-          <div className="field-group">
-            <label className="field-label" htmlFor="drawer-note">
-              详细备注 / 原始消息
-            </label>
-            <textarea
-              id="drawer-note"
-              className="field-textarea"
-              maxLength={2000}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="粘贴聊天原文、要点、电话号码或处理结果"
-            />
-          </div>
+          {/* Interrupted Breadcrumb (only if relevant) */}
+          {(item.interrupted || resumeNote) && (
+            <div className="canvas-resume-box">
+              <span className="meta-pill overdue">断点</span>
+              <input
+                type="text"
+                className="canvas-resume-input"
+                maxLength={300}
+                value={resumeNote}
+                onChange={(e) => {
+                  setResumeNote(e.target.value);
+                  scheduleTextSave();
+                }}
+                onBlur={flushTextChanges}
+                placeholder="记一句停在哪里…"
+              />
+            </div>
+          )}
 
-          <div className="field-group">
-            <label className="field-label" htmlFor="drawer-new-step">
-              拆解小步骤
-            </label>
+          {/* Freeform Paper Notes Canvas */}
+          <textarea
+            id="canvas-note-input"
+            ref={noteRef}
+            className="canvas-freeform-note"
+            maxLength={2000}
+            value={note}
+            onChange={(e) => {
+              setNote(e.target.value);
+              scheduleTextSave();
+            }}
+            onBlur={flushTextChanges}
+            placeholder="这里像便签纸一样随便写或粘贴聊天原文、电话、要点、思考… 写完直接关掉，自动保存。"
+          />
+
+          {/* Smart 1-Tap Extract Suggestion when unextracted info is detected in prose */}
+          {extractSuggestion && (
+            <button
+              id="canvas-smart-extract-btn"
+              type="button"
+              className="smart-extract-pill"
+              onClick={() => void handleSmartExtract()}
+            >
+              <Sparkles size={13} />
+              <span>
+                发现可自动整理的内容：{extractSuggestion.summary.join(' · ')}（点此一键补全）
+              </span>
+            </button>
+          )}
+
+          {/* Lightweight Inline Checklist */}
+          <div className="canvas-steps-block">
             {steps.length > 0 && (
-              <div className="inline-steps">
+              <div className="inline-steps" style={{ background: 'transparent', border: 'none', padding: 0 }}>
                 {steps.map((step, idx) => (
                   <div
                     key={step.id}
@@ -357,11 +643,7 @@ export function DetailDrawer({
                       type="button"
                       className={`inline-step-btn ${step.done ? 'done' : ''}`}
                       style={{ flex: 1 }}
-                      onClick={() =>
-                        setSteps((prev) =>
-                          prev.map((s, i) => (i === idx ? { ...s, done: !s.done } : s))
-                        )
-                      }
+                      onClick={() => void toggleStepAt(idx)}
                     >
                       <span className="step-box">
                         <Check size={10} strokeWidth={3} />
@@ -371,9 +653,9 @@ export function DetailDrawer({
                     <button
                       type="button"
                       className="icon-btn"
-                      style={{ width: 26, height: 26 }}
-                      onClick={() => setSteps((prev) => prev.filter((_, i) => i !== idx))}
-                      aria-label="删除步骤"
+                      style={{ width: 24, height: 24 }}
+                      onClick={() => void removeStepAt(idx)}
+                      aria-label="移除步骤"
                     >
                       <X size={13} />
                     </button>
@@ -381,10 +663,11 @@ export function DetailDrawer({
                 ))}
               </div>
             )}
-            <div style={{ display: 'flex', gap: 6 }}>
+
+            <div className="canvas-add-step-row">
+              <Plus size={14} color="var(--ink-muted)" />
               <input
-                id="drawer-new-step"
-                className="field-input"
+                id="canvas-add-step-input"
                 type="text"
                 maxLength={120}
                 value={newStep}
@@ -392,67 +675,47 @@ export function DetailDrawer({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    addStep();
+                    void addNewStep();
                   }
                 }}
-                placeholder="添加一个小步骤，回车确认"
+                placeholder="拆一小步（输入后回车，可随时勾选）"
               />
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={addStep}
-                disabled={!newStep.trim()}
-              >
-                <Plus size={14} /> 添加
-              </button>
             </div>
+          </div>
+
+          <div className="canvas-meta-foot tabular">
+            创建于 {formatRelativeTime(item.createdAt)} · 最近更新 {formatRelativeTime(item.updatedAt)}
           </div>
         </div>
 
-        <div className="drawer-foot">
-          {!confirmDelete ? (
-            <button
-              type="button"
-              className="btn-ghost"
-              style={{ color: 'var(--terracotta)' }}
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 size={14} /> 删除
-            </button>
-          ) : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button
-                type="button"
-                className="btn-terracotta"
-                onClick={() => void onDelete(item)}
-              >
-                确认删除
-              </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => setConfirmDelete(false)}
-              >
-                取消
-              </button>
+        {/* Sticky Bottom One-Sentence AI Command Bar */}
+        <form className="canvas-command-bar" onSubmit={handleCommandSubmit}>
+          {commandFeedback && (
+            <div className="command-feedback" role="status">
+              <Sparkles size={12} /> {commandFeedback}
             </div>
           )}
-
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn-secondary" onClick={onClose}>
-              关闭
-            </button>
+          <div className="canvas-command-row">
+            <Sparkles size={15} color="var(--pine)" style={{ flexShrink: 0 }} />
+            <input
+              id="canvas-ai-command"
+              type="text"
+              maxLength={200}
+              value={commandText}
+              onChange={(e) => setCommandText(e.target.value)}
+              placeholder="一句话快改… 如「明早10点提醒 等王总回复 急」或「加步骤：核对、发送」"
+            />
             <button
-              id="drawer-save-btn"
               type="submit"
               className="btn-primary"
-              disabled={!title.trim() || saving}
+              style={{ padding: '6px 11px', fontSize: 12.5 }}
+              disabled={!commandText.trim()}
             >
-              {saving ? '保存中…' : '保存修改'}
+              执行 <CornerDownLeft size={13} />
             </button>
           </div>
-        </div>
-      </form>
+        </form>
+      </div>
     </div>
   );
 }

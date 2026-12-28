@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -12,7 +12,6 @@ import {
   FileText,
   Inbox,
   LayoutGrid,
-  LogOut,
   Moon,
   Plus,
   RotateCcw,
@@ -31,6 +30,7 @@ import {
 import {
   completeItem,
   createItem,
+  createItemsBatch,
   deleteItem,
   interruptAndSwitch,
   restoreItem,
@@ -54,11 +54,14 @@ import { ItemCard } from './components/ItemCard';
 import { InterruptModal } from './components/InterruptModal';
 import { DetailDrawer } from './components/DetailDrawer';
 import { SummaryModal } from './components/SummaryModal';
+import { AccountMenu } from './components/AccountMenu';
+import { TriageBanner } from './components/TriageBanner';
 
 interface ToastState {
   id: number;
   message: string;
-  undoItem?: CaptureItem;
+  undoCompleteItem?: CaptureItem;
+  undoDeletedItem?: CaptureItem;
 }
 
 function formatTodayHeading(): string {
@@ -83,6 +86,7 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [doneTodayExpanded, setDoneTodayExpanded] = useState(true);
+  const [triageOpen, setTriageOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
 
   const [submitting, setSubmitting] = useState(false);
@@ -93,6 +97,7 @@ export function App() {
   const [interruptTarget, setInterruptTarget] = useState<CaptureItem | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [captureFocusTrigger, setCaptureFocusTrigger] = useState(0);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -115,6 +120,8 @@ export function App() {
       if (!currentUser) {
         setItems([]);
         setLoadingItems(false);
+        setAccountMenuOpen(false);
+        setTriageOpen(false);
         return;
       }
 
@@ -159,7 +166,8 @@ export function App() {
       }
 
       if (e.key === 'Escape') {
-        if (interruptTarget) setInterruptTarget(null);
+        if (accountMenuOpen) setAccountMenuOpen(false);
+        else if (interruptTarget) setInterruptTarget(null);
         else if (selectedItemId) setSelectedItemId(null);
         else if (summaryOpen) setSummaryOpen(false);
         else if (mobileSheetOpen) setMobileSheetOpen(false);
@@ -178,16 +186,31 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [interruptTarget, selectedItemId, summaryOpen, mobileSheetOpen, searchOpen]);
+  }, [
+    accountMenuOpen,
+    interruptTarget,
+    selectedItemId,
+    summaryOpen,
+    mobileSheetOpen,
+    searchOpen,
+  ]);
 
-  function showToast(message: string, undoItem?: CaptureItem) {
+  function showToast(
+    message: string,
+    opts?: { undoCompleteItem?: CaptureItem; undoDeletedItem?: CaptureItem }
+  ) {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
     }
-    setToast({ id: Date.now(), message, undoItem });
+    setToast({
+      id: Date.now(),
+      message,
+      undoCompleteItem: opts?.undoCompleteItem,
+      undoDeletedItem: opts?.undoDeletedItem,
+    });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 4500);
+    }, 5000);
   }
 
   async function ensureSignedIn(): Promise<User | null> {
@@ -224,7 +247,7 @@ export function App() {
             ? '等回复'
             : '留意'
           : '待做清单';
-      showToast(`已记入「${laneName}」`);
+      showToast(`已接住并放入「${laneName}」`);
       setMobileSheetOpen(false);
       return true;
     } catch (err) {
@@ -235,10 +258,30 @@ export function App() {
     }
   }
 
+  async function handleCaptureBatchSubmit(
+    payloads: CaptureSubmitPayload[]
+  ): Promise<boolean> {
+    setSubmitting(true);
+    try {
+      const signedInUser = await ensureSignedIn();
+      if (!signedInUser) return false;
+
+      const count = await createItemsBatch(signedInUser.uid, payloads);
+      showToast(`已自动拆开并接住 ${count} 件事`);
+      setMobileSheetOpen(false);
+      return true;
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '批量保存失败，请重试。');
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleComplete(item: CaptureItem) {
     try {
       await completeItem(item);
-      showToast(`已完成「${item.title.slice(0, 18)}」`, item);
+      showToast(`已完成「${item.title.slice(0, 18)}」`, { undoCompleteItem: item });
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '更新失败，请重试。');
     }
@@ -323,29 +366,48 @@ export function App() {
     }
   }
 
-  async function handleSaveDrawer(
-    itemId: string,
-    patch: Parameters<typeof updateItem>[1]
-  ) {
-    setSubmitting(true);
-    try {
-      await updateItem(itemId, patch);
-      setSelectedItemId(null);
-      showToast('已保存修改');
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '保存失败。');
-    } finally {
-      setSubmitting(false);
-    }
-  }
+  const handleAutoSaveDrawer = useCallback(
+    async (
+      itemId: string,
+      patch: Partial<Omit<CaptureItem, 'id' | 'ownerId' | 'createdAt'>>
+    ) => {
+      try {
+        await updateItem(itemId, patch);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : '自动保存失败。');
+      }
+    },
+    []
+  );
 
   async function handleDeleteItem(item: CaptureItem) {
     try {
-      await deleteItem(item.id);
       setSelectedItemId(null);
-      showToast('已删除事项');
+      await deleteItem(item.id);
+      showToast(`已删除「${item.title.slice(0, 16)}」`, { undoDeletedItem: item });
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '删除失败。');
+    }
+  }
+
+  async function handleUndoDelete(item: CaptureItem) {
+    if (!user) return;
+    try {
+      await createItem(user.uid, {
+        title: item.title,
+        note: item.note,
+        lane: item.lane,
+        kind: item.kind,
+        space: item.space,
+        priority: item.priority,
+        person: item.person,
+        source: item.source,
+        remindAt: item.remindAt,
+        steps: item.steps,
+      });
+      showToast('已撤回删除');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '撤回失败。');
     }
   }
 
@@ -354,7 +416,7 @@ export function App() {
     setSubmitting(true);
     try {
       await seedStarterExamples(user.uid);
-      showToast('已放入 3 条示例，点击「有急事插队」可立即体验');
+      showToast('已放入 3 条示例，点开卡片即可体验自由画布与一句话快改');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '导入示例失败。');
     } finally {
@@ -466,8 +528,8 @@ export function App() {
               <Check size={17} strokeWidth={3} />
             </div>
             <div className="brand-text">
-              <span className="brand-name">不漏</span>
-              <span className="brand-sub">随时接住每一件事</span>
+              <span className="brand-name">Unlost</span>
+              <span className="brand-sub">不漏 · 随时接住每件事</span>
             </div>
           </div>
           <button
@@ -570,6 +632,20 @@ export function App() {
         </div>
 
         <div className="rail-footer">
+          {user && items.length > 0 && (
+            <button
+              id="rail-triage-btn"
+              type="button"
+              className="rail-utility-btn"
+              onClick={() => {
+                setActiveView('overview');
+                setTriageOpen((v) => !v);
+              }}
+            >
+              <Sparkles size={15} color="var(--pine)" /> 帮我理一理
+            </button>
+          )}
+
           <button
             id="rail-summary-btn"
             type="button"
@@ -580,7 +656,13 @@ export function App() {
           </button>
 
           {user ? (
-            <div className="account-card">
+            <button
+              id="desktop-account-btn"
+              type="button"
+              className="account-card account-card-btn"
+              onClick={() => setAccountMenuOpen(true)}
+              aria-label="打开账号与同步菜单"
+            >
               <div className="account-info">
                 <div className="avatar">
                   {user.photoURL ? (
@@ -594,21 +676,12 @@ export function App() {
                     {user.displayName || user.email || '已登录'}
                   </div>
                   <div className="account-sync">
-                    <span className="sync-dot" aria-hidden="true" /> 多设备实时同步
+                    <span className="sync-dot" aria-hidden="true" /> 实时同步中
                   </div>
                 </div>
               </div>
-              <button
-                id="sign-out-btn"
-                type="button"
-                className="icon-btn"
-                onClick={() => void signOutUser()}
-                aria-label="退出登录"
-                title="退出登录"
-              >
-                <LogOut size={15} />
-              </button>
-            </div>
+              <ChevronDown size={15} color="var(--ink-muted)" />
+            </button>
           ) : (
             <button
               id="rail-signin-btn"
@@ -634,7 +707,7 @@ export function App() {
               <Check size={15} strokeWidth={3} />
             </div>
             <span className="brand-name" style={{ fontSize: 15.5 }}>
-              不漏
+              Unlost
             </span>
           </div>
 
@@ -668,17 +741,19 @@ export function App() {
             </button>
             {user ? (
               <button
+                id="mobile-account-btn"
                 type="button"
-                className="avatar"
-                onClick={() => void signOutUser()}
-                title={`${user.displayName || user.email}（点击退出）`}
-                aria-label="账号与退出"
+                className="mobile-profile-chip"
+                onClick={() => setAccountMenuOpen(true)}
+                aria-label="打开账号与设置菜单"
               >
-                {user.photoURL ? (
-                  <img src={user.photoURL} alt="" />
-                ) : (
-                  (user.displayName || user.email || '我').slice(0, 1).toUpperCase()
-                )}
+                <span className="avatar" style={{ width: 26, height: 26 }}>
+                  {user.photoURL ? (
+                    <img src={user.photoURL} alt="" />
+                  ) : (
+                    (user.displayName || user.email || '我').slice(0, 1).toUpperCase()
+                  )}
+                </span>
               </button>
             ) : (
               <button
@@ -696,25 +771,37 @@ export function App() {
 
         <main className="main-wrap">
           <div className="main-inner">
-            {/* Page Heading + Compact Counters */}
+            {/* Page Heading + Compact Counters + Smart Triage Trigger */}
             <div className="page-header">
               <div className="page-title-group">
                 <h1>{viewTitleMap[activeView]}</h1>
                 <p className="page-date">{formatTodayHeading()}</p>
               </div>
-              <div className="stat-strip tabular" aria-label="事项概览">
-                <span className="stat-item">
-                  手头 <span className="stat-num pine">{nowItems.length}</span>
-                </span>
-                <span className="stat-item">
-                  待做 <span className="stat-num">{todoItems.length}</span>
-                </span>
-                <span className="stat-item">
-                  留意 <span className="stat-num amber">{watchItems.length}</span>
-                </span>
-                <span className="stat-item">
-                  今日已做 <span className="stat-num">{doneToday.length}</span>
-                </span>
+              <div className="header-right-cluster">
+                <div className="stat-strip tabular" aria-label="事项概览">
+                  <span className="stat-item">
+                    手头 <span className="stat-num pine">{nowItems.length}</span>
+                  </span>
+                  <span className="stat-item">
+                    待做 <span className="stat-num">{todoItems.length}</span>
+                  </span>
+                  <span className="stat-item">
+                    留意 <span className="stat-num amber">{watchItems.length}</span>
+                  </span>
+                  <span className="stat-item">
+                    已做 <span className="stat-num">{doneToday.length}</span>
+                  </span>
+                </div>
+                {user && nowItems.length + todoItems.length + watchItems.length > 0 && (
+                  <button
+                    id="header-triage-btn"
+                    type="button"
+                    className={`chip ${triageOpen ? 'active-pine' : ''}`}
+                    onClick={() => setTriageOpen((v) => !v)}
+                  >
+                    <Sparkles size={12} /> 帮我理一理
+                  </button>
+                )}
               </div>
             </div>
 
@@ -750,7 +837,7 @@ export function App() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索任意标题、备注、@人名、来源或子步骤…"
+                  placeholder="搜索任意标题、备注、人名、来源或子步骤…"
                 />
                 {searchQuery && (
                   <button
@@ -822,7 +909,7 @@ export function App() {
                       手机、电脑实时同步，随时记随时看
                     </div>
                     <div className="sync-banner-desc">
-                      在下方直接输入你的第一件事并回车，或先登录 Google 账号即可自动云端保存。
+                      在下方直接说、写或粘贴一整段聊天记录，系统会自动识别并归类保存。
                     </div>
                   </div>
                 </div>
@@ -838,14 +925,26 @@ export function App() {
               </div>
             )}
 
-            {/* Unified Always-Available Quick Capture */}
+            {/* Unified Always-Available Smart Freeform Capture */}
             <CaptureBar
               defaultSpace={defaultCaptureSpace}
               defaultLane={activeView === 'watch' ? 'watch' : 'todo'}
               submitting={submitting}
               externalFocusTrigger={captureFocusTrigger}
               onSubmit={handleCaptureSubmit}
+              onSubmitBatch={handleCaptureBatchSubmit}
             />
+
+            {/* Smart Focus Triage Brief */}
+            {user && triageOpen && (
+              <TriageBanner
+                items={scopedItems}
+                onClose={() => setTriageOpen(false)}
+                onFocusItem={(item) => void handleMoveLane(item, 'now')}
+                onMoveToTodo={(item) => void handleMoveLane(item, 'todo')}
+                onSnooze={handleSnooze}
+              />
+            )}
 
             {/* ==================== INTERRUPTED RECOVERY BANNER ==================== */}
             {interruptedItems.length > 0 && activeView !== 'done' && (
@@ -905,33 +1004,33 @@ export function App() {
 
             {/* ==================== SIGNED-OUT WORKFLOW GUIDE ==================== */}
             {authReady && !user && (
-              <section className="section-block" aria-label="专为高频打断设计">
+              <section className="section-block" aria-label="零表单自由工作台">
                 <div className="section-head">
                   <div className="section-title-wrap">
                     <span className="section-dot pine" />
-                    <h2 className="section-title">为什么「不漏」更适合每天很忙、总被打断的人</h2>
+                    <h2 className="section-title">扔掉传统死板表单，真正贴合你忙碌的节奏</h2>
                   </div>
                 </div>
                 <div className="guide-grid">
                   <div className="guide-card">
-                    <span className="guide-tag terracotta">01 · 防断片</span>
-                    <h3>有急事插队，一键留断点</h3>
+                    <span className="guide-tag">01 · 随手扔进来</span>
+                    <h3>不用填表，自动识别并拆条</h3>
                     <p>
-                      正忙 A 时突然有人找你处理急事 B，点一下「有急事插队」记一句停在哪，忙完 B 后自动提醒你接回 A。
+                      直接粘贴整段微信/飞书消息，自动识别人名、工作/生活、时间、来源和留意状态；多件事一键拆成独立卡片。
                     </p>
                   </div>
                   <div className="guide-card">
-                    <span className="guide-tag amber">02 · 防遗忘</span>
-                    <h3>「留意 / 等回复」独立一栏</h3>
+                    <span className="guide-tag terracotta">02 · 2秒防断片</span>
+                    <h3>急事插队，忙完秒接回</h3>
                     <p>
-                      口头提了一嘴要关注的信息、还在等对方回复的事，不和待做混在一起；超过时间自动温和提醒你回看。
+                      正忙 A 时突然来急事 B，按一下「有急事插队」立刻切过去；做完 B 自动提醒你回到 A 的断点继续。
                     </p>
                   </div>
                   <div className="guide-card">
-                    <span className="guide-tag">03 · 3 秒快记</span>
-                    <h3>工作生活统一收口，任意设备同步</h3>
+                    <span className="guide-tag amber">03 · 自由画布</span>
+                    <h3>像便签纸一样自由，一句话快改</h3>
                     <p>
-                      一句话、一段聊天粘贴、手机语音都能直接记下；支持 @人名、#工作/#生活、明天 等自然识别，零表单负担。
+                      点开事项不再是一堆下拉框，而是自动保存的自由纸面；底下一句话就能改提醒、加步骤、转等回复。
                     </p>
                   </div>
                 </div>
@@ -943,7 +1042,7 @@ export function App() {
               <div className="empty-card">
                 <div className="empty-title">手头很清爽，还没有记录任何事项</div>
                 <div className="empty-desc">
-                  在上方输入框随便记下你现在脑子里最怕忘的一件事（例如「留意：下午找财务确认报销单」），或者一键放入 3 条示例快速体验完整流程。
+                  直接把脑子里的事扔进上方输入框（比如「张总微信说周四下午3点发报价单，顺便盯一下财务发票，晚上买猫粮」），体验自动识别与拆条，或点下面放入示例。
                 </div>
                 <button
                   id="seed-examples-btn"
@@ -1172,7 +1271,7 @@ export function App() {
                   <div className="empty-card">
                     <div className="empty-title">没有挂着的留意或等回复事项</div>
                     <div className="empty-desc">
-                      别人提了一嘴需要关注的事、或交给别人正在等答复的事，选「留意」或「等回复」记在这里，绝不遗漏。
+                      别人提了一嘴需要关注的事、或交给别人正在等答复的事，写下来会自动归到这里，绝不遗漏。
                     </div>
                   </div>
                 )}
@@ -1330,7 +1429,7 @@ export function App() {
                 marginBottom: 10,
               }}
             >
-              <strong style={{ fontSize: 15 }}>随手记一笔</strong>
+              <strong style={{ fontSize: 15 }}>随手扔进来</strong>
               <button
                 type="button"
                 className="icon-btn"
@@ -1347,9 +1446,27 @@ export function App() {
               autoFocus
               submitting={submitting}
               onSubmit={handleCaptureSubmit}
+              onSubmitBatch={handleCaptureBatchSubmit}
             />
           </div>
         </div>
+      )}
+
+      {/* ==================== ACCOUNT MENU (NO INSTANT LOGOUT!) ==================== */}
+      {user && accountMenuOpen && (
+        <AccountMenu
+          user={user}
+          theme={theme}
+          stats={{
+            active: nowItems.length + todoItems.length,
+            watch: watchItems.length,
+            doneToday: doneToday.length,
+          }}
+          onClose={() => setAccountMenuOpen(false)}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onOpenSummary={() => setSummaryOpen(true)}
+          onSignOut={() => void signOutUser()}
+        />
       )}
 
       {/* ==================== INTERRUPT MODAL ==================== */}
@@ -1362,14 +1479,13 @@ export function App() {
         />
       )}
 
-      {/* ==================== DETAIL DRAWER ==================== */}
+      {/* ==================== ZERO-FORM FLUID DETAIL CANVAS ==================== */}
       {selectedItem && (
         <DetailDrawer
           item={selectedItem}
-          saving={submitting}
-          onClose={() => setSelectedItemId(null)}
-          onSave={handleSaveDrawer}
+          onAutoSave={handleAutoSaveDrawer}
           onDelete={handleDeleteItem}
+          onClose={() => setSelectedItemId(null)}
         />
       )}
 
@@ -1382,17 +1498,30 @@ export function App() {
       {toast && (
         <div className="toast-container" role="status" aria-live="polite">
           <span>{toast.message}</span>
-          {toast.undoItem && (
+          {toast.undoCompleteItem && (
             <button
               type="button"
               className="toast-undo"
               onClick={() => {
-                const target = toast.undoItem;
+                const target = toast.undoCompleteItem;
                 setToast(null);
                 if (target) void handleRestore(target);
               }}
             >
               撤回
+            </button>
+          )}
+          {toast.undoDeletedItem && (
+            <button
+              type="button"
+              className="toast-undo"
+              onClick={() => {
+                const target = toast.undoDeletedItem;
+                setToast(null);
+                if (target) void handleUndoDelete(target);
+              }}
+            >
+              撤回删除
             </button>
           )}
         </div>
