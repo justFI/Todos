@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Command,
   ExternalLink,
   Eye,
   FileText,
@@ -14,11 +15,11 @@ import {
   LayoutGrid,
   Moon,
   Plus,
-  RotateCcw,
   Search,
   Sparkles,
   Sun,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   auth,
@@ -41,7 +42,6 @@ import {
 } from './services/itemsService';
 import type { ActiveView, CaptureItem, ItemSpace, SpaceFilter } from './types';
 import {
-  formatRelativeTime,
   isOverdue,
   isSameLocalDay,
   isStaleWatch,
@@ -51,6 +51,8 @@ import {
 } from './utils/parser';
 import { CaptureBar, type CaptureSubmitPayload } from './components/CaptureBar';
 import { ItemCard } from './components/ItemCard';
+import { FocusStage } from './components/FocusStage';
+import { CommandPalette } from './components/CommandPalette';
 import { InterruptModal } from './components/InterruptModal';
 import { DetailDrawer } from './components/DetailDrawer';
 import { SummaryModal } from './components/SummaryModal';
@@ -64,10 +66,10 @@ interface ToastState {
   undoDeletedItem?: CaptureItem;
 }
 
-function formatTodayHeading(): string {
+function formatTodayBadge(): string {
   const now = new Date();
   const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  return `${now.getMonth() + 1}月${now.getDate()}日 · ${weekdays[now.getDay()]}`;
+  return `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()]}`;
 }
 
 function getInitialTheme(): 'light' | 'dark' {
@@ -83,9 +85,7 @@ export function App() {
 
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>('all');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [doneTodayExpanded, setDoneTodayExpanded] = useState(true);
+  const [doneTodayExpanded, setDoneTodayExpanded] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
 
@@ -94,15 +94,14 @@ export function App() {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [showStandaloneLink, setShowStandaloneLink] = useState(false);
 
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [interruptTarget, setInterruptTarget] = useState<CaptureItem | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [kbdFocusIdx, setKbdFocusIdx] = useState<number>(-1);
   const [toast, setToast] = useState<ToastState | null>(null);
-
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -147,71 +146,26 @@ export function App() {
     };
   }, []);
 
+  const showToast = useCallback(
+    (
+      message: string,
+      opts?: { undoCompleteItem?: CaptureItem; undoDeletedItem?: CaptureItem }
+    ) => {
+      setToast({
+        id: Date.now(),
+        message,
+        undoCompleteItem: opts?.undoCompleteItem,
+        undoDeletedItem: opts?.undoDeletedItem,
+      });
+    },
+    []
+  );
+
   useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.isComposing || e.keyCode === 229) return;
-      const target = e.target as HTMLElement | null;
-      const isTyping =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen(true);
-        setTimeout(() => searchInputRef.current?.focus(), 20);
-        return;
-      }
-
-      if (e.key === 'Escape') {
-        if (accountMenuOpen) setAccountMenuOpen(false);
-        else if (interruptTarget) setInterruptTarget(null);
-        else if (selectedItemId) setSelectedItemId(null);
-        else if (summaryOpen) setSummaryOpen(false);
-        else if (mobileSheetOpen) setMobileSheetOpen(false);
-        else if (searchOpen) {
-          setSearchOpen(false);
-          setSearchQuery('');
-        }
-        return;
-      }
-
-      if (!isTyping && (e.key === '/' || e.key.toLowerCase() === 'n')) {
-        e.preventDefault();
-        setMobileSheetOpen(true);
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    accountMenuOpen,
-    interruptTarget,
-    selectedItemId,
-    summaryOpen,
-    mobileSheetOpen,
-    searchOpen,
-  ]);
-
-  function showToast(
-    message: string,
-    opts?: { undoCompleteItem?: CaptureItem; undoDeletedItem?: CaptureItem }
-  ) {
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    setToast({
-      id: Date.now(),
-      message,
-      undoCompleteItem: opts?.undoCompleteItem,
-      undoDeletedItem: opts?.undoDeletedItem,
-    });
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 5000);
-  }
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   async function ensureSignedIn(): Promise<User | null> {
     if (auth.currentUser) return auth.currentUser;
@@ -241,14 +195,14 @@ export function App() {
       await createItem(signedInUser.uid, payload);
       const laneName =
         payload.lane === 'now'
-          ? '此刻在做'
+          ? '此刻专注'
           : payload.lane === 'watch'
           ? payload.kind === 'waiting'
             ? '等回复'
-            : '留意'
-          : '待做清单';
+            : '留意雷达'
+          : '待做';
       showToast(`已接住并放入「${laneName}」`);
-      setMobileSheetOpen(false);
+      setCaptureOpen(false);
       return true;
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '保存失败，请重试。');
@@ -268,7 +222,7 @@ export function App() {
 
       const count = await createItemsBatch(signedInUser.uid, payloads);
       showToast(`已自动拆开并接住 ${count} 件事`);
-      setMobileSheetOpen(false);
+      setCaptureOpen(false);
       return true;
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '批量保存失败，请重试。');
@@ -278,56 +232,81 @@ export function App() {
     }
   }
 
-  async function handleComplete(item: CaptureItem) {
-    try {
-      await completeItem(item);
-      showToast(`已完成「${item.title.slice(0, 18)}」`, { undoCompleteItem: item });
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '更新失败，请重试。');
-    }
-  }
+  const handleComplete = useCallback(
+    async (item: CaptureItem) => {
+      try {
+        await completeItem(item);
+        showToast(`已搞定「${item.title.slice(0, 18)}」`, { undoCompleteItem: item });
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : '更新失败，请重试。');
+      }
+    },
+    [showToast]
+  );
 
-  async function handleRestore(item: CaptureItem) {
-    try {
-      await restoreItem(item);
-      showToast('已放回原列表');
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '恢复失败，请重试。');
-    }
-  }
+  const handleRestore = useCallback(
+    async (item: CaptureItem) => {
+      try {
+        await restoreItem(item);
+        showToast('已放回原列表');
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : '恢复失败，请重试。');
+      }
+    },
+    [showToast]
+  );
 
-  async function handleMoveLane(item: CaptureItem, lane: 'now' | 'todo' | 'watch') {
-    try {
-      await updateItem(item.id, {
-        lane,
-        interrupted: false,
-        interruptedAt: '',
-        kind: lane === 'watch' && item.kind === 'action' ? 'info' : item.kind,
-      });
-      const label =
-        lane === 'now' ? '已放到此刻手头' : lane === 'watch' ? '已移入留意' : '已移回待做';
-      showToast(label);
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '移动失败，请重试。');
-    }
-  }
+  const handleMoveLane = useCallback(
+    async (item: CaptureItem, lane: 'now' | 'todo' | 'watch') => {
+      try {
+        await updateItem(item.id, {
+          lane,
+          interrupted: false,
+          interruptedAt: '',
+          kind: lane === 'watch' && item.kind === 'action' ? 'info' : item.kind,
+        });
+        const label =
+          lane === 'now' ? '已拉上此刻专注舞台' : lane === 'watch' ? '已挂入留意雷达' : '已移回待做';
+        showToast(label);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : '移动失败，请重试。');
+      }
+    },
+    [showToast]
+  );
 
-  async function handleSnooze(item: CaptureItem, remindAt: string, label: string) {
-    try {
-      await updateItem(item.id, { remindAt });
-      showToast(label);
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '设置提醒失败。');
-    }
-  }
+  const handleToggleUrgent = useCallback(
+    async (item: CaptureItem) => {
+      try {
+        const next = item.priority === 'urgent' ? 'normal' : 'urgent';
+        await updateItem(item.id, { priority: next });
+        showToast(next === 'urgent' ? '已标为紧急' : '已取消紧急');
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : '更新失败。');
+      }
+    },
+    [showToast]
+  );
 
-  async function handleToggleStep(item: CaptureItem, nextSteps: string) {
+  const handleSnooze = useCallback(
+    async (item: CaptureItem, remindAt: string, label: string) => {
+      try {
+        await updateItem(item.id, { remindAt });
+        showToast(label);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : '设置提醒失败。');
+      }
+    },
+    [showToast]
+  );
+
+  const handleToggleStep = useCallback(async (item: CaptureItem, nextSteps: string) => {
     try {
       await updateItem(item.id, { steps: nextSteps });
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '更新子步骤失败。');
     }
-  }
+  }, []);
 
   async function handleConfirmInterrupt(
     resumeNote: string,
@@ -340,7 +319,7 @@ export function App() {
       if (!signedInUser) return;
       await interruptAndSwitch(signedInUser.uid, interruptTarget, resumeNote, urgentDraft);
       setInterruptTarget(null);
-      showToast('已挂起原任务并切去处理急事');
+      showToast('已挂起原线程并切去处理急事');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '切换失败，请重试。');
     } finally {
@@ -351,7 +330,7 @@ export function App() {
   async function handleResumeInterrupted(item: CaptureItem) {
     try {
       await resumeInterruptedItem(item);
-      showToast('已回到手头继续处理');
+      showToast('已切回中断现场继续');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '恢复失败。');
     }
@@ -360,7 +339,7 @@ export function App() {
   async function handleDismissInterrupted(item: CaptureItem) {
     try {
       await updateItem(item.id, { interrupted: false, interruptedAt: '' });
-      showToast('已保留在待做清单中');
+      showToast('已保留在待做中');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '操作失败。');
     }
@@ -416,7 +395,7 @@ export function App() {
     setSubmitting(true);
     try {
       await seedStarterExamples(user.uid);
-      showToast('已放入 3 条示例，点开卡片即可体验自由画布与一句话快改');
+      showToast('已放入 3 条示例，试试顶部专注台的「急事插队」');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '导入示例失败。');
     } finally {
@@ -425,22 +404,9 @@ export function App() {
   }
 
   const scopedItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return items.filter((item) => {
-      if (spaceFilter !== 'all' && item.space !== spaceFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.title.toLowerCase().includes(q) ||
-        item.note.toLowerCase().includes(q) ||
-        item.person.toLowerCase().includes(q) ||
-        item.source.toLowerCase().includes(q) ||
-        item.steps.toLowerCase().includes(q) ||
-        item.resumeNote.toLowerCase().includes(q)
-      );
-    });
-  }, [items, spaceFilter, searchQuery]);
+    if (spaceFilter === 'all') return items;
+    return items.filter((item) => item.space === spaceFilter);
+  }, [items, spaceFilter]);
 
   const interruptedItems = useMemo(
     () =>
@@ -495,257 +461,259 @@ export function App() {
     [watchItems]
   );
 
-  const urgentCount = useMemo(
-    () =>
-      scopedItems.filter((i) => i.lane !== 'done' && i.priority === 'urgent').length,
-    [scopedItems]
-  );
-
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedItemId) ?? null,
     [items, selectedItemId]
   );
 
+  const navigableStream = useMemo(() => {
+    if (activeView === 'watch') return watchItems;
+    if (activeView === 'done') return doneItems;
+    return todoItems;
+  }, [activeView, todoItems, watchItems, doneItems]);
+
+  useEffect(() => {
+    if (kbdFocusIdx >= navigableStream.length) {
+      setKbdFocusIdx(navigableStream.length - 1);
+    }
+  }, [navigableStream.length, kbdFocusIdx]);
+
+  // Superhuman-grade global keyboard flow (100% Chinese IME protected)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.isComposing || e.keyCode === 229) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (paletteOpen) setPaletteOpen(false);
+        else if (accountMenuOpen) setAccountMenuOpen(false);
+        else if (interruptTarget) setInterruptTarget(null);
+        else if (selectedItemId) setSelectedItemId(null);
+        else if (summaryOpen) setSummaryOpen(false);
+        else if (captureOpen) setCaptureOpen(false);
+        else setKbdFocusIdx(-1);
+        return;
+      }
+
+      const anyOverlay =
+        paletteOpen ||
+        accountMenuOpen ||
+        Boolean(interruptTarget) ||
+        Boolean(selectedItemId) ||
+        summaryOpen ||
+        captureOpen;
+      if (anyOverlay) return;
+
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isTyping) return;
+
+      const key = e.key.toLowerCase();
+      if (key === '/' || key === 'n') {
+        e.preventDefault();
+        setCaptureOpen(true);
+      } else if (key === 'i' && nowItems[0]) {
+        e.preventDefault();
+        setInterruptTarget(nowItems[0]);
+      } else if (key === 'j' && navigableStream.length > 0) {
+        e.preventDefault();
+        setKbdFocusIdx((idx) => (idx + 1) % navigableStream.length);
+      } else if (key === 'k' && navigableStream.length > 0) {
+        e.preventDefault();
+        setKbdFocusIdx((idx) =>
+          idx <= 0 ? navigableStream.length - 1 : idx - 1
+        );
+      } else if (kbdFocusIdx >= 0 && navigableStream[kbdFocusIdx]) {
+        const focused = navigableStream[kbdFocusIdx];
+        if (key === 'f' && focused.lane !== 'done') {
+          e.preventDefault();
+          void handleMoveLane(focused, 'now');
+        } else if (key === 'e') {
+          e.preventDefault();
+          setSelectedItemId(focused.id);
+        } else if (e.key === ' ' && focused.lane !== 'done') {
+          e.preventDefault();
+          void handleComplete(focused);
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    paletteOpen,
+    accountMenuOpen,
+    interruptTarget,
+    selectedItemId,
+    summaryOpen,
+    captureOpen,
+    nowItems,
+    navigableStream,
+    kbdFocusIdx,
+    handleMoveLane,
+    handleComplete,
+  ]);
+
   const defaultCaptureSpace: ItemSpace =
     spaceFilter === 'work' ? 'work' : spaceFilter === 'life' ? 'life' : 'general';
-
-  const viewTitleMap: Record<ActiveView, string> = {
-    overview: '全景今日',
-    todo: '待做清单',
-    watch: '留意与等回复',
-    done: '已完成记录',
-  };
 
   const standaloneUrl = typeof window !== 'undefined' ? getStandaloneUrl() : '';
 
   return (
-    <div className="app-shell">
-      {/* ==================== DESKTOP LEFT RAIL ==================== */}
-      <aside className="rail" aria-label="主导航">
-        <div className="brand-row">
-          <div className="brand-mark">
-            <div className="brand-seal" aria-hidden="true">
-              <Check size={17} strokeWidth={3} />
-            </div>
-            <div className="brand-text">
-              <span className="brand-name">Unlost</span>
-              <span className="brand-sub">不漏 · 随时接住每件事</span>
-            </div>
+    <div className="spatial-shell">
+      {/* ==================== FLOATING GLASS TOP BAR ==================== */}
+      <header className="glass-topbar">
+        <div className="glass-topbar-inner">
+          {/* Brand + Ambient Date */}
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="brand-home-btn"
+              onClick={() => setActiveView('overview')}
+              aria-label="回到聚焦台"
+            >
+              <span className="brand-seal" aria-hidden="true">
+                <Check size={15} strokeWidth={3} />
+              </span>
+              <span className="brand-wordmark">Unlost</span>
+            </button>
+            <span className="topbar-date tabular">{formatTodayBadge()}</span>
           </div>
-          <button
-            id="desktop-theme-toggle"
-            type="button"
-            className="icon-btn"
-            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            aria-label={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
-            title={theme === 'light' ? '深色模式' : '浅色模式'}
-          >
-            {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
-          </button>
-        </div>
 
-        <button
-          id="rail-search-btn"
-          type="button"
-          className="rail-search-btn"
-          onClick={() => {
-            setSearchOpen(true);
-            setTimeout(() => searchInputRef.current?.focus(), 20);
-          }}
-        >
-          <span className="rail-search-left">
-            <Search size={14} /> 搜索事项、人名…
-          </span>
-          <span className="kbd">⌘K</span>
-        </button>
-
-        <nav className="rail-nav" aria-label="视图切换">
-          <div className="rail-section-label">一眼看清</div>
-          <button
-            id="nav-overview"
-            type="button"
-            className={`rail-item ${activeView === 'overview' ? 'active' : ''}`}
-            onClick={() => setActiveView('overview')}
-          >
-            <span className="rail-item-left">
-              <LayoutGrid size={16} /> 全景今日
-            </span>
-            <span className={`rail-count ${urgentCount > 0 ? 'urgent' : ''}`}>
-              {nowItems.length + todoItems.length + watchItems.length}
-            </span>
-          </button>
-
-          <button
-            id="nav-todo"
-            type="button"
-            className={`rail-item ${activeView === 'todo' ? 'active' : ''}`}
-            onClick={() => setActiveView('todo')}
-          >
-            <span className="rail-item-left">
-              <Inbox size={16} /> 待做清单
-            </span>
-            <span className="rail-count">{todoItems.length}</span>
-          </button>
-
-          <button
-            id="nav-watch"
-            type="button"
-            className={`rail-item ${activeView === 'watch' ? 'active' : ''}`}
-            onClick={() => setActiveView('watch')}
-          >
-            <span className="rail-item-left">
-              <Eye size={16} /> 留意 / 等回复
-            </span>
-            <span className={`rail-count ${watchAttentionCount > 0 ? 'alert' : ''}`}>
-              {watchItems.length}
-            </span>
-          </button>
-
-          <button
-            id="nav-done"
-            type="button"
-            className={`rail-item ${activeView === 'done' ? 'active' : ''}`}
-            onClick={() => setActiveView('done')}
-          >
-            <span className="rail-item-left">
-              <CheckCircle2 size={16} /> 已完成
-            </span>
-            <span className="rail-count">{doneToday.length}</span>
-          </button>
-        </nav>
-
-        <div>
-          <div className="rail-section-label">场景筛选</div>
-          <div className="space-segmented" role="group" aria-label="场景切换">
-            {(['all', 'work', 'life'] as const).map((sp) => (
+          {/* Center Spatial Navigation Pill (Desktop) */}
+          <nav className="topbar-center-nav" aria-label="主视图切换">
+            <div className="nav-capsule">
               <button
-                key={sp}
-                id={`space-filter-${sp}`}
+                id="nav-overview"
                 type="button"
-                className={`space-seg-btn ${spaceFilter === sp ? 'active' : ''}`}
-                onClick={() => setSpaceFilter(sp)}
+                className={`nav-cap-btn ${activeView === 'overview' ? 'active' : ''}`}
+                onClick={() => setActiveView('overview')}
               >
-                {sp === 'all' ? '全部' : sp === 'work' ? '工作' : '生活'}
+                聚焦台
               </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="rail-footer">
-          {user && items.length > 0 && (
-            <button
-              id="rail-triage-btn"
-              type="button"
-              className="rail-utility-btn"
-              onClick={() => {
-                setActiveView('overview');
-                setTriageOpen((v) => !v);
-              }}
-            >
-              <Sparkles size={15} color="var(--pine)" /> 帮我理一理
-            </button>
-          )}
-
-          <button
-            id="rail-summary-btn"
-            type="button"
-            className="rail-utility-btn"
-            onClick={() => setSummaryOpen(true)}
-          >
-            <FileText size={15} /> 生成今日小结
-          </button>
-
-          {user ? (
-            <button
-              id="desktop-account-btn"
-              type="button"
-              className="account-card account-card-btn"
-              onClick={() => setAccountMenuOpen(true)}
-              aria-label="打开账号与同步菜单"
-            >
-              <div className="account-info">
-                <div className="avatar">
-                  {user.photoURL ? (
-                    <img src={user.photoURL} alt={user.displayName || '用户头像'} />
-                  ) : (
-                    (user.displayName || user.email || '我').slice(0, 1).toUpperCase()
-                  )}
-                </div>
-                <div className="account-meta">
-                  <div className="account-name">
-                    {user.displayName || user.email || '已登录'}
-                  </div>
-                  <div className="account-sync">
-                    <span className="sync-dot" aria-hidden="true" /> 实时同步中
-                  </div>
-                </div>
-              </div>
-              <ChevronDown size={15} color="var(--ink-muted)" />
-            </button>
-          ) : (
-            <button
-              id="rail-signin-btn"
-              type="button"
-              className="btn-primary"
-              style={{ width: '100%' }}
-              disabled={authBusy}
-              onClick={() => void ensureSignedIn()}
-            >
-              <Cloud size={15} />
-              {authBusy ? '正在登录…' : 'Google 登录同步'}
-            </button>
-          )}
-        </div>
-      </aside>
-
-      {/* ==================== MAIN COLUMN ==================== */}
-      <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        {/* Mobile Top Header */}
-        <header className="mobile-header">
-          <div className="brand-mark">
-            <div className="brand-seal" style={{ width: 28, height: 28 }}>
-              <Check size={15} strokeWidth={3} />
+              <button
+                id="nav-todo"
+                type="button"
+                className={`nav-cap-btn ${activeView === 'todo' ? 'active' : ''}`}
+                onClick={() => setActiveView('todo')}
+              >
+                待做
+                {todoItems.length > 0 && (
+                  <span className="nav-cap-num tabular">{todoItems.length}</span>
+                )}
+              </button>
+              <button
+                id="nav-watch"
+                type="button"
+                className={`nav-cap-btn ${activeView === 'watch' ? 'active' : ''}`}
+                onClick={() => setActiveView('watch')}
+              >
+                留意
+                {watchItems.length > 0 && (
+                  <span
+                    className={`nav-cap-num tabular ${watchAttentionCount > 0 ? 'hot' : ''}`}
+                  >
+                    {watchItems.length}
+                  </span>
+                )}
+              </button>
+              <button
+                id="nav-done"
+                type="button"
+                className={`nav-cap-btn ${activeView === 'done' ? 'active' : ''}`}
+                onClick={() => setActiveView('done')}
+              >
+                已做
+                {doneToday.length > 0 && (
+                  <span className="nav-cap-num tabular">{doneToday.length}</span>
+                )}
+              </button>
             </div>
-            <span className="brand-name" style={{ fontSize: 15.5 }}>
-              Unlost
-            </span>
-          </div>
 
-          <div className="mobile-header-actions">
+            <div className="space-capsule" role="group" aria-label="场景切换">
+              {(['all', 'work', 'life'] as const).map((sp) => (
+                <button
+                  key={sp}
+                  id={`space-filter-${sp}`}
+                  type="button"
+                  className={`space-cap-btn ${spaceFilter === sp ? 'active' : ''}`}
+                  onClick={() => setSpaceFilter(sp)}
+                >
+                  {sp === 'all' ? '全部' : sp === 'work' ? '工作' : '生活'}
+                </button>
+              ))}
+            </div>
+          </nav>
+
+          {/* Right Quick Utilities + Account */}
+          <div className="topbar-right">
             <button
+              id="topbar-cmd-btn"
               type="button"
-              className="icon-btn"
-              onClick={() => {
-                setSearchOpen((v) => !v);
-                setTimeout(() => searchInputRef.current?.focus(), 20);
-              }}
-              aria-label="搜索"
+              className="cmd-trigger-pill"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="打开搜索与命令面板"
             >
-              <Search size={18} />
+              <Search size={14} />
+              <span className="cmd-trigger-text">搜索或指令</span>
+              <span className="kbd">⌘K</span>
             </button>
+
+            {user && items.length > 0 && (
+              <button
+                id="header-triage-btn"
+                type="button"
+                className={`icon-btn ${triageOpen ? 'active-pill-btn' : ''}`}
+                onClick={() => {
+                  setActiveView('overview');
+                  setTriageOpen((v) => !v);
+                }}
+                aria-label="帮我理一理"
+                title="✨ 帮我理一理"
+              >
+                <Sparkles size={17} />
+              </button>
+            )}
+
             <button
+              id="rail-summary-btn"
               type="button"
               className="icon-btn"
               onClick={() => setSummaryOpen(true)}
-              aria-label="今日小结"
+              aria-label="生成今日小结"
+              title="生成今日小结"
             >
-              <FileText size={18} />
+              <FileText size={17} />
             </button>
+
             <button
+              id="desktop-theme-toggle"
               type="button"
               className="icon-btn"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              aria-label="切换主题"
+              aria-label={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
+              title={theme === 'light' ? '深色模式' : '浅色模式'}
             >
-              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+              {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
             </button>
+
             {user ? (
               <button
-                id="mobile-account-btn"
+                id="account-trigger-btn"
                 type="button"
-                className="mobile-profile-chip"
+                className="profile-pill-btn"
                 onClick={() => setAccountMenuOpen(true)}
-                aria-label="打开账号与设置菜单"
+                aria-label="打开账号与同步设置"
               >
                 <span className="avatar" style={{ width: 26, height: 26 }}>
                   {user.photoURL ? (
@@ -754,630 +722,531 @@ export function App() {
                     (user.displayName || user.email || '我').slice(0, 1).toUpperCase()
                   )}
                 </span>
+                <span className="profile-sync-dot" aria-hidden="true" />
               </button>
             ) : (
               <button
+                id="topbar-signin-btn"
                 type="button"
                 className="btn-primary"
-                style={{ padding: '6px 11px', fontSize: 12.5 }}
+                style={{ padding: '7px 13px', fontSize: 13 }}
                 disabled={authBusy}
                 onClick={() => void ensureSignedIn()}
               >
-                登录
+                {authBusy ? '登录中…' : 'Google 登录'}
               </button>
             )}
           </div>
-        </header>
+        </div>
+      </header>
 
-        <main className="main-wrap">
-          <div className="main-inner">
-            {/* Page Heading + Compact Counters + Smart Triage Trigger */}
-            <div className="page-header">
-              <div className="page-title-group">
-                <h1>{viewTitleMap[activeView]}</h1>
-                <p className="page-date">{formatTodayHeading()}</p>
-              </div>
-              <div className="header-right-cluster">
-                <div className="stat-strip tabular" aria-label="事项概览">
-                  <span className="stat-item">
-                    手头 <span className="stat-num pine">{nowItems.length}</span>
-                  </span>
-                  <span className="stat-item">
-                    待做 <span className="stat-num">{todoItems.length}</span>
-                  </span>
-                  <span className="stat-item">
-                    留意 <span className="stat-num amber">{watchItems.length}</span>
-                  </span>
-                  <span className="stat-item">
-                    已做 <span className="stat-num">{doneToday.length}</span>
-                  </span>
-                </div>
-                {user && nowItems.length + todoItems.length + watchItems.length > 0 && (
-                  <button
-                    id="header-triage-btn"
-                    type="button"
-                    className={`chip ${triageOpen ? 'active-pine' : ''}`}
-                    onClick={() => setTriageOpen((v) => !v)}
-                  >
-                    <Sparkles size={12} /> 帮我理一理
-                  </button>
-                )}
-              </div>
-            </div>
+      {/* ==================== MAIN SPATIAL WORKSPACE ==================== */}
+      <main className="spatial-main">
+        <div className="spatial-container">
+          {/* Mobile Compact Space Filter Strip */}
+          <div className="mobile-space-row" role="group" aria-label="手机场景切换">
+            {(['all', 'work', 'life'] as const).map((sp) => (
+              <button
+                key={sp}
+                type="button"
+                className={`chip ${
+                  spaceFilter === sp
+                    ? sp === 'work'
+                      ? 'active-work'
+                      : sp === 'life'
+                      ? 'active-life'
+                      : 'active-pine'
+                    : ''
+                }`}
+                onClick={() => setSpaceFilter(sp)}
+              >
+                {sp === 'all' ? '全部' : sp === 'work' ? '工作' : '生活'}
+              </button>
+            ))}
+            <span className="mobile-rhythm-stat tabular">
+              待做 {todoItems.length} · 留意 {watchItems.length} · 已做 {doneToday.length}
+            </span>
+          </div>
 
-            {/* Mobile-only space filter chips (desktop uses the left rail) */}
-            <div className="capture-chips mobile-only-spaces" role="group" aria-label="快速按场景筛选">
-              {(['all', 'work', 'life'] as const).map((sp) => (
-                <button
-                  key={sp}
-                  type="button"
-                  className={`chip ${
-                    spaceFilter === sp
-                      ? sp === 'work'
-                        ? 'active-work'
-                        : sp === 'life'
-                        ? 'active-life'
-                        : 'active-pine'
-                      : ''
-                  }`}
-                  onClick={() => setSpaceFilter(sp)}
-                >
-                  {sp === 'all' ? '全部场景' : sp === 'work' ? '仅看工作' : '仅看生活'}
-                </button>
-              ))}
-            </div>
-
-            {/* Search Bar (when active) */}
-            {searchOpen && (
-              <div className="search-bar-inline">
-                <Search size={16} color="var(--ink-muted)" />
-                <input
-                  id="global-search-input"
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索任意标题、备注、人名、来源或子步骤…"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    style={{ padding: '3px 7px', fontSize: 12 }}
-                    onClick={() => setSearchQuery('')}
-                  >
-                    清空
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 28, height: 28 }}
-                  onClick={() => {
-                    setSearchOpen(false);
-                    setSearchQuery('');
-                  }}
-                  aria-label="关闭搜索"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            )}
-
-            {/* Auth / Error Alert Banner */}
-            {bannerError && (
-              <div className="alert-banner" role="alert">
-                <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', flex: 1 }}>
-                  <AlertCircle size={17} style={{ marginTop: 2, flexShrink: 0 }} />
-                  <div>
-                    <div>{bannerError}</div>
-                    {showStandaloneLink && standaloneUrl && (
-                      <div className="alert-banner-actions">
-                        <a
-                          href={standaloneUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="standalone-link"
-                        >
-                          在新窗口打开以登录 <ExternalLink size={13} />
-                        </a>
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 26, height: 26, color: 'inherit' }}
-                  onClick={() => setBannerError(null)}
-                  aria-label="关闭提示"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            )}
-
-            {/* Sign-in Sync Banner when logged out */}
-            {authReady && !user && (
-              <div className="sync-banner">
-                <div className="sync-banner-copy">
-                  <div className="sync-banner-icon" aria-hidden="true">
-                    <Cloud size={18} />
-                  </div>
-                  <div>
-                    <div className="sync-banner-title">
-                      手机、电脑实时同步，随时记随时看
-                    </div>
-                    <div className="sync-banner-desc">
-                      点下方「＋」随时记下任何事，登录 Google 账号即可自动跨设备云端同步。
-                    </div>
-                  </div>
-                </div>
-                <button
-                  id="banner-signin-btn"
-                  type="button"
-                  className="btn-primary"
-                  disabled={authBusy}
-                  onClick={() => void ensureSignedIn()}
-                >
-                  {authBusy ? '正在登录…' : 'Google 登录同步'}
-                </button>
-              </div>
-            )}
-
-            {/* Smart Focus Triage Brief */}
-            {user && triageOpen && (
-              <TriageBanner
-                items={scopedItems}
-                onClose={() => setTriageOpen(false)}
-                onFocusItem={(item) => void handleMoveLane(item, 'now')}
-                onMoveToTodo={(item) => void handleMoveLane(item, 'todo')}
-                onSnooze={handleSnooze}
-              />
-            )}
-
-            {/* ==================== INTERRUPTED RECOVERY BANNER ==================== */}
-            {interruptedItems.length > 0 && activeView !== 'done' && (
-              <section className="recovery-banner" aria-label="刚才被打断的任务">
-                <div className="recovery-header">
-                  <RotateCcw size={14} />
-                  <span>
-                    {nowItems.length === 0
-                      ? '急事处理完了！要回到刚才被打断的事吗？'
-                      : `还有 ${interruptedItems.length} 件刚才被打断的事在等你回去接上`}
-                  </span>
-                </div>
-                {interruptedItems.map((item) => (
-                  <div key={item.id} className="recovery-item-row">
-                    <div
-                      className="recovery-item-main"
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => setSelectedItemId(item.id)}
-                    >
-                      <div className="recovery-item-title">{item.title}</div>
-                      <div className="recovery-breadcrumb">
-                        {item.interruptedAt && (
-                          <span>{formatRelativeTime(item.interruptedAt)}被打断</span>
-                        )}
-                        {item.resumeNote && (
-                          <span>· 停在：{item.resumeNote}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="recovery-actions">
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        onClick={() => void handleResumeInterrupted(item)}
+          {/* Auth / Error Alert Banner */}
+          {bannerError && (
+            <div className="alert-banner" role="alert">
+              <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', flex: 1 }}>
+                <AlertCircle size={17} style={{ marginTop: 2, flexShrink: 0 }} />
+                <div>
+                  <div>{bannerError}</div>
+                  {showStandaloneLink && standaloneUrl && (
+                    <div className="alert-banner-actions">
+                      <a
+                        href={standaloneUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="standalone-link"
                       >
-                        回到手头继续
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        onClick={() => void handleDismissInterrupted(item)}
-                      >
-                        先放待做
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </section>
-            )}
-
-            {/* ==================== LOADING STATE ==================== */}
-            {loadingItems && (
-              <div className="empty-card" style={{ borderStyle: 'solid' }}>
-                <div className="empty-desc">正在同步你的记录…</div>
-              </div>
-            )}
-
-            {/* ==================== SIGNED-OUT WORKFLOW GUIDE ==================== */}
-            {authReady && !user && (
-              <section className="section-block" aria-label="零表单自由工作台">
-                <div className="section-head">
-                  <div className="section-title-wrap">
-                    <span className="section-dot pine" />
-                    <h2 className="section-title">扔掉传统死板表单，真正贴合你忙碌的节奏</h2>
-                  </div>
-                </div>
-                <div className="guide-grid">
-                  <div className="guide-card">
-                    <span className="guide-tag">01 · 随手扔进来</span>
-                    <h3>不用填表，自动识别并拆条</h3>
-                    <p>
-                      直接粘贴整段微信/飞书消息，自动识别人名、工作/生活、时间、来源和留意状态；多件事一键拆成独立卡片。
-                    </p>
-                  </div>
-                  <div className="guide-card">
-                    <span className="guide-tag terracotta">02 · 2秒防断片</span>
-                    <h3>急事插队，忙完秒接回</h3>
-                    <p>
-                      正忙 A 时突然来急事 B，按一下「有急事插队」立刻切过去；做完 B 自动提醒你回到 A 的断点继续。
-                    </p>
-                  </div>
-                  <div className="guide-card">
-                    <span className="guide-tag amber">03 · 自由画布</span>
-                    <h3>像便签纸一样自由，一句话快改</h3>
-                    <p>
-                      点开事项不再是一堆下拉框，而是自动保存的自由纸面；底下一句话就能改提醒、加步骤、转等回复。
-                    </p>
-                  </div>
-                </div>
-              </section>
-            )}
-
-            {/* ==================== SIGNED-IN EMPTY FIRST-RUN CARD ==================== */}
-            {user && !loadingItems && items.length === 0 && (
-              <div className="empty-card">
-                <div className="empty-title">手头很清爽，还没有记录任何事项</div>
-                <div className="empty-desc">
-                  点下方「＋」随时记下最怕忘的事（支持粘贴整段聊天自动拆分），也可以先放入 3 条示例快速体验。
-                </div>
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={() => setMobileSheetOpen(true)}
-                  >
-                    <Plus size={15} /> 记下第一件事
-                  </button>
-                  <button
-                    id="seed-examples-btn"
-                    type="button"
-                    className="btn-secondary"
-                    disabled={submitting}
-                    onClick={() => void handleSeedExamples()}
-                  >
-                    <Sparkles size={14} /> 放入 3 条示例
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* ==================== VIEW: OVERVIEW ==================== */}
-            {user && !loadingItems && items.length > 0 && activeView === 'overview' && (
-              <>
-                {/* 1. NOW */}
-                <section className="section-block" aria-label="此刻在做">
-                  <div className="section-head">
-                    <div className="section-title-wrap">
-                      <span className="section-dot pine" />
-                      <h2 className="section-title">此刻正在做</h2>
-                      <span className="section-badge">{nowItems.length}</span>
-                    </div>
-                  </div>
-                  {nowItems.length > 0 ? (
-                    <div className="item-list">
-                      {nowItems.map((item) => (
-                        <ItemCard
-                          key={item.id}
-                          item={item}
-                          onComplete={handleComplete}
-                          onRestore={handleRestore}
-                          onMoveLane={handleMoveLane}
-                          onInterrupt={(target) => setInterruptTarget(target)}
-                          onSnooze={handleSnooze}
-                          onToggleStep={handleToggleStep}
-                          onSelect={(target) => setSelectedItemId(target.id)}
-                        />
-                      ))}
-                    </div>
-                  ) : (
-                    <div
-                      className="empty-card"
-                      style={{ padding: '16px 18px', borderRadius: 'var(--radius-md)' }}
-                    >
-                      <div className="empty-desc">
-                        当前手头没有固定焦点 — 点下方任意待做的「此刻做」，或在上方选「此刻做」开始专注。
-                      </div>
+                        在新窗口打开以登录 <ExternalLink size={13} />
+                      </a>
                     </div>
                   )}
-                </section>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 26, height: 26, color: 'inherit' }}
+                onClick={() => setBannerError(null)}
+                aria-label="关闭提示"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          )}
 
-                {/* 2. WATCH / FOLLOW-UP */}
-                {watchItems.length > 0 && (
-                  <section className="section-block" aria-label="留意与等回复">
-                    <div className="section-head">
-                      <div className="section-title-wrap">
-                        <span className="section-dot amber" />
-                        <h2 className="section-title">需要注意 & 等回复</h2>
-                        <span className="section-badge">{watchItems.length}</span>
-                      </div>
-                      {watchItems.length > 4 && (
-                        <button
-                          type="button"
-                          className="section-link"
-                          onClick={() => setActiveView('watch')}
-                        >
-                          查看全部 <ChevronRight size={14} />
-                        </button>
-                      )}
-                    </div>
-                    <div className="item-list">
-                      {watchItems.slice(0, 5).map((item) => (
-                        <ItemCard
-                          key={item.id}
-                          item={item}
-                          onComplete={handleComplete}
-                          onRestore={handleRestore}
-                          onMoveLane={handleMoveLane}
-                          onSnooze={handleSnooze}
-                          onSelect={(target) => setSelectedItemId(target.id)}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                )}
+          {/* Signed-Out Architectural Hero */}
+          {authReady && !user && (
+            <section className="hero-welcome">
+              <div className="hero-welcome-card">
+                <div className="hero-welcome-top">
+                  <div>
+                    <h1>接住每一件被打断的事</h1>
+                    <p className="hero-welcome-sub">
+                      专为多事并行、高频被打断的人打造。手机与电脑实时同步，点下方「＋」即可随手记。
+                    </p>
+                  </div>
+                  <button
+                    id="banner-signin-btn"
+                    type="button"
+                    className="btn-primary hero-cta"
+                    disabled={authBusy}
+                    onClick={() => void ensureSignedIn()}
+                  >
+                    <Cloud size={16} />
+                    {authBusy ? '正在登录…' : 'Google 登录同步'}
+                  </button>
+                </div>
 
-                {/* 3. TODO */}
-                <section className="section-block" aria-label="接下来要做">
-                  <div className="section-head">
-                    <div className="section-title-wrap">
+                <div className="pillar-grid">
+                  <div className="pillar-item">
+                    <span className="pillar-num">01</span>
+                    <h3>深墨专注舞台 · 急事插队不丢线</h3>
+                    <p>
+                      正忙 A 时突然来急事 B，按一下「急事插队」自动挂起断点；忙完 B 一键切回原现场。
+                    </p>
+                  </div>
+                  <div className="pillar-item">
+                    <span className="pillar-num amber">02</span>
+                    <h3>独立留意雷达 · 口头交代绝不漏</h3>
+                    <p>
+                      等别人回复、要留意关注的事并行展示在右侧雷达，到点或搁置超 1 天自动升温提醒。
+                    </p>
+                  </div>
+                  <div className="pillar-item">
+                    <span className="pillar-num pine">03</span>
+                    <h3>零表单自由画布 · 粘贴聊天一键拆</h3>
+                    <p>
+                      不用填一堆表单，点「＋」粘贴整段聊天自动拆成多条；点开事项像便签纸一样随时改。
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Loading State */}
+          {loadingItems && (
+            <div className="empty-card" style={{ borderStyle: 'solid' }}>
+              <div className="empty-desc">正在同步你的记录…</div>
+            </div>
+          )}
+
+          {/* Signed-In Empty First-Run State */}
+          {user && !loadingItems && items.length === 0 && (
+            <div className="empty-card">
+              <div className="empty-title">此刻无比清爽，还没有待处理事项</div>
+              <div className="empty-desc">
+                点下方「＋」或按 <code>/</code> 随时记下最怕忘的事（支持粘贴整段聊天自动拆条），或一键放入示例体验专注舞台。
+              </div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => setCaptureOpen(true)}
+                >
+                  <Plus size={15} /> 记下第一件事
+                </button>
+                <button
+                  id="seed-examples-btn"
+                  type="button"
+                  className="btn-secondary"
+                  disabled={submitting}
+                  onClick={() => void handleSeedExamples()}
+                >
+                  <Sparkles size={14} /> 放入 3 条示例
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Smart Triage Banner (when toggled) */}
+          {user && triageOpen && items.length > 0 && (
+            <TriageBanner
+              items={scopedItems}
+              onClose={() => setTriageOpen(false)}
+              onFocusItem={(item) => void handleMoveLane(item, 'now')}
+              onMoveToTodo={(item) => void handleMoveLane(item, 'todo')}
+              onSnooze={handleSnooze}
+            />
+          )}
+
+          {/* ==================== VIEW 1: OVERVIEW (SPATIAL DECK) ==================== */}
+          {user && !loadingItems && items.length > 0 && activeView === 'overview' && (
+            <div className="spatial-deck">
+              <h1 className="sr-only">Unlost 聚焦台</h1>
+
+              {/* Top Hero: Focus Monolith + Interrupted Thread Stack */}
+              <FocusStage
+                nowItems={nowItems}
+                interruptedItems={interruptedItems}
+                onComplete={(item) => void handleComplete(item)}
+                onInterrupt={(item) => setInterruptTarget(item)}
+                onMoveLane={(item, lane) => void handleMoveLane(item, lane)}
+                onResumeInterrupted={(item) => void handleResumeInterrupted(item)}
+                onDismissInterrupted={(item) => void handleDismissInterrupted(item)}
+                onToggleStep={(item, steps) => void handleToggleStep(item, steps)}
+                onSelect={(item) => setSelectedItemId(item.id)}
+                onQuickAdd={() => setCaptureOpen(true)}
+              />
+
+              {/* Asymmetric 2-Column Split: Action Stream (Left) + Watch Radar & Done Pulse (Right) */}
+              <div className="spatial-split">
+                {/* LEFT COLUMN: Action Stream (Todo) */}
+                <section className="stream-column" aria-label="接下来要做">
+                  <div className="col-head">
+                    <div className="col-title-wrap">
                       <span className="section-dot ink" />
-                      <h2 className="section-title">还有啥要做</h2>
-                      <span className="section-badge">{todoItems.length}</span>
+                      <h2>接下来要做</h2>
+                      <span className="col-count tabular">{todoItems.length}</span>
                     </div>
-                    {todoItems.length > 8 && (
+                    {todoItems.length > 12 && (
                       <button
                         type="button"
                         className="section-link"
                         onClick={() => setActiveView('todo')}
                       >
-                        查看全部 <ChevronRight size={14} />
+                        全部 <ChevronRight size={14} />
                       </button>
                     )}
                   </div>
+
                   {todoItems.length > 0 ? (
-                    <div className="item-list">
-                      {todoItems.slice(0, 10).map((item) => (
+                    <div className="stream-surface">
+                      {todoItems.slice(0, 14).map((item, idx) => (
                         <ItemCard
                           key={item.id}
                           item={item}
-                          onComplete={handleComplete}
-                          onRestore={handleRestore}
-                          onMoveLane={handleMoveLane}
-                          onSnooze={handleSnooze}
-                          onSelect={(target) => setSelectedItemId(target.id)}
+                          variant="stream"
+                          focusedByKeyboard={kbdFocusIdx === idx}
+                          onComplete={(t) => void handleComplete(t)}
+                          onRestore={(t) => void handleRestore(t)}
+                          onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                          onToggleUrgent={(t) => void handleToggleUrgent(t)}
+                          onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                          onToggleStep={(t, s) => void handleToggleStep(t, s)}
+                          onSelect={(t) => setSelectedItemId(t.id)}
                         />
                       ))}
                     </div>
                   ) : (
-                    <div
-                      className="empty-card"
-                      style={{ padding: '16px 18px', borderRadius: 'var(--radius-md)' }}
-                    >
-                      <div className="empty-desc">
-                        {searchQuery ? '没有匹配的待做事项。' : '待做清单已清空。'}
-                      </div>
-                    </div>
+                    <div className="quiet-empty">待做队列已清空，轻装前行。</div>
                   )}
                 </section>
 
-                {/* 4. DONE TODAY */}
-                {doneToday.length > 0 && (
-                  <section className="section-block" aria-label="今日已完成">
-                    <div className="section-head">
-                      <button
-                        type="button"
-                        className="section-title-wrap"
-                        onClick={() => setDoneTodayExpanded((v) => !v)}
-                      >
-                        {doneTodayExpanded ? (
-                          <ChevronDown size={15} color="var(--ink-muted)" />
-                        ) : (
-                          <ChevronRight size={15} color="var(--ink-muted)" />
-                        )}
-                        <h2 className="section-title">今天已经做完</h2>
-                        <span className="section-badge">{doneToday.length}</span>
-                      </button>
+                {/* RIGHT COLUMN: Watch Radar + Today's Done Pulse */}
+                <aside className="radar-column" aria-label="留意雷达与今日完成">
+                  <div className="col-head">
+                    <div className="col-title-wrap">
+                      <span className="section-dot amber" />
+                      <h2>留意雷达</h2>
+                      <span className="col-count tabular">{watchItems.length}</span>
+                    </div>
+                    {watchItems.length > 5 && (
                       <button
                         type="button"
                         className="section-link"
-                        onClick={() => setSummaryOpen(true)}
+                        onClick={() => setActiveView('watch')}
                       >
-                        复制今日小结
+                        全部 <ChevronRight size={14} />
                       </button>
-                    </div>
-                    {doneTodayExpanded && (
-                      <div className="item-list">
-                        {doneToday.map((item) => (
-                          <ItemCard
-                            key={item.id}
-                            item={item}
-                            onComplete={handleComplete}
-                            onRestore={handleRestore}
-                            onMoveLane={handleMoveLane}
-                            onSnooze={handleSnooze}
-                            onSelect={(target) => setSelectedItemId(target.id)}
-                          />
-                        ))}
-                      </div>
                     )}
-                  </section>
-                )}
-              </>
-            )}
-
-            {/* ==================== VIEW: TODO ==================== */}
-            {user && !loadingItems && activeView === 'todo' && (
-              <section className="section-block">
-                {todoItems.length > 0 ? (
-                  <div className="item-list">
-                    {todoItems.map((item) => (
-                      <ItemCard
-                        key={item.id}
-                        item={item}
-                        onComplete={handleComplete}
-                        onRestore={handleRestore}
-                        onMoveLane={handleMoveLane}
-                        onSnooze={handleSnooze}
-                        onSelect={(target) => setSelectedItemId(target.id)}
-                      />
-                    ))}
                   </div>
-                ) : (
-                  <div className="empty-card">
-                    <div className="empty-title">暂无待做事项</div>
-                    <div className="empty-desc">
-                      {searchQuery
-                        ? '换个关键词试试，或清空筛选条件。'
-                        : '脑子里冒出新事情时，直接在上方敲下回车就能稳稳接住。'}
+
+                  {watchItems.length > 0 ? (
+                    <div className="radar-ribbon">
+                      {watchItems.slice(0, 6).map((item) => (
+                        <ItemCard
+                          key={item.id}
+                          item={item}
+                          variant="radar"
+                          onComplete={(t) => void handleComplete(t)}
+                          onRestore={(t) => void handleRestore(t)}
+                          onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                          onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                          onSelect={(t) => setSelectedItemId(t.id)}
+                        />
+                      ))}
                     </div>
-                  </div>
-                )}
-              </section>
-            )}
-
-            {/* ==================== VIEW: WATCH ==================== */}
-            {user && !loadingItems && activeView === 'watch' && (
-              <section className="section-block">
-                {watchItems.length > 0 ? (
-                  <div className="item-list">
-                    {watchItems.map((item) => (
-                      <ItemCard
-                        key={item.id}
-                        item={item}
-                        onComplete={handleComplete}
-                        onRestore={handleRestore}
-                        onMoveLane={handleMoveLane}
-                        onSnooze={handleSnooze}
-                        onSelect={(target) => setSelectedItemId(target.id)}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="empty-card">
-                    <div className="empty-title">没有挂着的留意或等回复事项</div>
-                    <div className="empty-desc">
-                      别人提了一嘴需要关注的事、或交给别人正在等答复的事，写下来会自动归到这里，绝不遗漏。
+                  ) : (
+                    <div className="quiet-empty">
+                      暂无挂着的留意或等回复事项。
                     </div>
-                  </div>
-                )}
-              </section>
-            )}
+                  )}
 
-            {/* ==================== VIEW: DONE ==================== */}
-            {user && !loadingItems && activeView === 'done' && (
-              <section className="section-block">
-                {doneItems.length > 0 ? (
-                  <div>
-                    {doneToday.length > 0 && (
-                      <>
-                        <div className="done-group-label">今天（{doneToday.length}）</div>
-                        <div className="item-list">
+                  {/* Compact Done Today Pulse */}
+                  {doneToday.length > 0 && (
+                    <div className="done-pulse-box">
+                      <div className="done-pulse-head">
+                        <button
+                          type="button"
+                          className="done-pulse-toggle"
+                          onClick={() => setDoneTodayExpanded((v) => !v)}
+                        >
+                          {doneTodayExpanded ? (
+                            <ChevronDown size={14} />
+                          ) : (
+                            <ChevronRight size={14} />
+                          )}
+                          <span>今日已搞定</span>
+                          <span className="done-pulse-num tabular">{doneToday.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="section-link"
+                          onClick={() => setSummaryOpen(true)}
+                        >
+                          复制小结
+                        </button>
+                      </div>
+
+                      {doneTodayExpanded && (
+                        <div className="stream-surface compact-done">
                           {doneToday.map((item) => (
                             <ItemCard
                               key={item.id}
                               item={item}
-                              onComplete={handleComplete}
-                              onRestore={handleRestore}
-                              onMoveLane={handleMoveLane}
-                              onSnooze={handleSnooze}
-                              onSelect={(target) => setSelectedItemId(target.id)}
+                              variant="done"
+                              onComplete={(t) => void handleComplete(t)}
+                              onRestore={(t) => void handleRestore(t)}
+                              onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                              onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                              onSelect={(t) => setSelectedItemId(t.id)}
                             />
                           ))}
                         </div>
-                      </>
-                    )}
-                    {doneYesterday.length > 0 && (
-                      <>
-                        <div className="done-group-label">
-                          昨天（{doneYesterday.length}）
-                        </div>
-                        <div className="item-list">
-                          {doneYesterday.map((item) => (
-                            <ItemCard
-                              key={item.id}
-                              item={item}
-                              onComplete={handleComplete}
-                              onRestore={handleRestore}
-                              onMoveLane={handleMoveLane}
-                              onSnooze={handleSnooze}
-                              onSelect={(target) => setSelectedItemId(target.id)}
-                            />
-                          ))}
-                        </div>
-                      </>
-                    )}
-                    {doneEarlier.length > 0 && (
-                      <>
-                        <div className="done-group-label">
-                          更早（{doneEarlier.length}）
-                        </div>
-                        <div className="item-list">
-                          {doneEarlier.map((item) => (
-                            <ItemCard
-                              key={item.id}
-                              item={item}
-                              onComplete={handleComplete}
-                              onRestore={handleRestore}
-                              onMoveLane={handleMoveLane}
-                              onSnooze={handleSnooze}
-                              onSelect={(target) => setSelectedItemId(target.id)}
-                            />
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                ) : (
-                  <div className="empty-card">
-                    <div className="empty-title">还没有已完成记录</div>
-                    <div className="empty-desc">
-                      每勾选完成一件事，都会清晰记录在这里，随时可追溯或生成今日复盘。
+                      )}
                     </div>
+                  )}
+                </aside>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== VIEW 2: FULL TODO ==================== */}
+          {user && !loadingItems && activeView === 'todo' && (
+            <section className="focused-list-page">
+              <div className="focused-page-head">
+                <h1>待做清单</h1>
+                <span className="col-count tabular">{todoItems.length} 项</span>
+              </div>
+              {todoItems.length > 0 ? (
+                <div className="stream-surface">
+                  {todoItems.map((item, idx) => (
+                    <ItemCard
+                      key={item.id}
+                      item={item}
+                      variant="stream"
+                      focusedByKeyboard={kbdFocusIdx === idx}
+                      onComplete={(t) => void handleComplete(t)}
+                      onRestore={(t) => void handleRestore(t)}
+                      onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                      onToggleUrgent={(t) => void handleToggleUrgent(t)}
+                      onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                      onToggleStep={(t, s) => void handleToggleStep(t, s)}
+                      onSelect={(t) => setSelectedItemId(t.id)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-card">
+                  <div className="empty-title">待做清单已清空</div>
+                  <div className="empty-desc">点下方「＋」随时记下新事项。</div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ==================== VIEW 3: FULL WATCH ==================== */}
+          {user && !loadingItems && activeView === 'watch' && (
+            <section className="focused-list-page">
+              <div className="focused-page-head">
+                <h1>留意与等回复</h1>
+                <span className="col-count tabular">{watchItems.length} 项</span>
+              </div>
+              {watchItems.length > 0 ? (
+                <div className="radar-grid-full">
+                  {watchItems.map((item) => (
+                    <ItemCard
+                      key={item.id}
+                      item={item}
+                      variant="radar"
+                      onComplete={(t) => void handleComplete(t)}
+                      onRestore={(t) => void handleRestore(t)}
+                      onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                      onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                      onSelect={(t) => setSelectedItemId(t.id)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-card">
+                  <div className="empty-title">没有挂着的留意或等回复事项</div>
+                  <div className="empty-desc">
+                    口头交代要注意的事、等别人回复的事，都会自动汇集到这里。
                   </div>
-                )}
-              </section>
-            )}
-          </div>
-        </main>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ==================== VIEW 4: FULL DONE ==================== */}
+          {user && !loadingItems && activeView === 'done' && (
+            <section className="focused-list-page">
+              <div className="focused-page-head">
+                <h1>已达成记录</h1>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '6px 12px', fontSize: 13 }}
+                  onClick={() => setSummaryOpen(true)}
+                >
+                  <FileText size={14} /> 复制今日小结
+                </button>
+              </div>
+              {doneItems.length > 0 ? (
+                <div className="done-timeline">
+                  {doneToday.length > 0 && (
+                    <>
+                      <div className="done-group-label">今天（{doneToday.length}）</div>
+                      <div className="stream-surface">
+                        {doneToday.map((item) => (
+                          <ItemCard
+                            key={item.id}
+                            item={item}
+                            variant="done"
+                            onComplete={(t) => void handleComplete(t)}
+                            onRestore={(t) => void handleRestore(t)}
+                            onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                            onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                            onSelect={(t) => setSelectedItemId(t.id)}
+                          />
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  {doneYesterday.length > 0 && (
+                    <>
+                      <div className="done-group-label">昨天（{doneYesterday.length}）</div>
+                      <div className="stream-surface">
+                        {doneYesterday.map((item) => (
+                          <ItemCard
+                            key={item.id}
+                            item={item}
+                            variant="done"
+                            onComplete={(t) => void handleComplete(t)}
+                            onRestore={(t) => void handleRestore(t)}
+                            onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                            onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                            onSelect={(t) => setSelectedItemId(t.id)}
+                          />
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  {doneEarlier.length > 0 && (
+                    <>
+                      <div className="done-group-label">更早（{doneEarlier.length}）</div>
+                      <div className="stream-surface">
+                        {doneEarlier.map((item) => (
+                          <ItemCard
+                            key={item.id}
+                            item={item}
+                            variant="done"
+                            onComplete={(t) => void handleComplete(t)}
+                            onRestore={(t) => void handleRestore(t)}
+                            onMoveLane={(t, l) => void handleMoveLane(t, l)}
+                            onSnooze={(t, r, lbl) => void handleSnooze(t, r, lbl)}
+                            onSelect={(t) => setSelectedItemId(t.id)}
+                          />
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="empty-card">
+                  <div className="empty-title">还没有已完成记录</div>
+                  <div className="empty-desc">每搞定一件事，都会清晰记录在这里。</div>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </main>
+
+      {/* ==================== DESKTOP FLOATING GLASS DOCK ==================== */}
+      <div className="desktop-dock" role="toolbar" aria-label="快捷操作坞">
+        <button
+          id="desktop-quick-add-fab"
+          type="button"
+          className="dock-primary-btn"
+          onClick={() => setCaptureOpen(true)}
+        >
+          <Plus size={18} strokeWidth={2.7} />
+          <span>记一笔</span>
+          <span className="dock-kbd">/</span>
+        </button>
+
+        {nowItems[0] && (
+          <button
+            type="button"
+            className="dock-interrupt-btn"
+            onClick={() => setInterruptTarget(nowItems[0])}
+            title="挂起当前手头任务，切去处理急事 (I)"
+          >
+            <Zap size={15} />
+            <span>急事插队</span>
+            <span className="dock-kbd light">I</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="dock-icon-btn"
+          onClick={() => setPaletteOpen(true)}
+          title="全局搜索与命令 (⌘K)"
+          aria-label="全局搜索与命令"
+        >
+          <Command size={16} />
+        </button>
       </div>
 
-      {/* ==================== DESKTOP FLOATING + BUTTON ==================== */}
-      <button
-        id="desktop-quick-add-fab"
-        type="button"
-        className="desktop-fab"
-        onClick={() => setMobileSheetOpen(true)}
-        aria-label="快速记一笔（快捷键 /）"
-        title="随时记一笔（快捷键 /）"
-      >
-        <Plus size={20} strokeWidth={2.6} />
-        <span>记一笔</span>
-        <span className="desktop-fab-kbd">/</span>
-      </button>
-
-      {/* ==================== MOBILE BOTTOM NAV ==================== */}
-      <nav className="mobile-nav" aria-label="移动底部导航">
+      {/* ==================== MOBILE FLOATING GLASS DOCK ==================== */}
+      <nav className="mobile-dock" aria-label="移动底部导航">
         <button
           type="button"
           className={`mobile-nav-btn ${activeView === 'overview' ? 'active' : ''}`}
           onClick={() => setActiveView('overview')}
         >
           <LayoutGrid size={19} />
-          <span>全景</span>
+          <span>聚焦</span>
         </button>
 
         <button
@@ -1392,11 +1261,11 @@ export function App() {
         <button
           id="mobile-quick-add-fab"
           type="button"
-          className="mobile-fab"
-          onClick={() => setMobileSheetOpen(true)}
+          className="mobile-dock-plus"
+          onClick={() => setCaptureOpen(true)}
           aria-label="快速记一笔"
         >
-          <Plus size={22} strokeWidth={2.5} />
+          <Plus size={22} strokeWidth={2.6} />
         </button>
 
         <button
@@ -1422,14 +1291,14 @@ export function App() {
       </nav>
 
       {/* ==================== UNIFIED QUICK CAPTURE SHEET / MODAL ==================== */}
-      {mobileSheetOpen && (
+      {captureOpen && (
         <div
           className="mobile-sheet-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="快速记录"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setMobileSheetOpen(false);
+            if (e.target === e.currentTarget) setCaptureOpen(false);
           }}
         >
           <div className="mobile-sheet">
@@ -1446,7 +1315,7 @@ export function App() {
               <button
                 type="button"
                 className="icon-btn"
-                onClick={() => setMobileSheetOpen(false)}
+                onClick={() => setCaptureOpen(false)}
                 aria-label="关闭"
               >
                 <X size={18} />
@@ -1465,7 +1334,28 @@ export function App() {
         </div>
       )}
 
-      {/* ==================== ACCOUNT MENU (NO INSTANT LOGOUT!) ==================== */}
+      {/* ==================== RAYCAST-STYLE COMMAND PALETTE (⌘K) ==================== */}
+      {paletteOpen && (
+        <CommandPalette
+          items={items}
+          theme={theme}
+          hasNowItem={Boolean(nowItems[0])}
+          onClose={() => setPaletteOpen(false)}
+          onSelectItem={(item) => setSelectedItemId(item.id)}
+          onQuickCapture={() => setCaptureOpen(true)}
+          onQuickInterrupt={() => {
+            if (nowItems[0]) setInterruptTarget(nowItems[0]);
+          }}
+          onToggleTriage={() => {
+            setActiveView('overview');
+            setTriageOpen((v) => !v);
+          }}
+          onOpenSummary={() => setSummaryOpen(true)}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        />
+      )}
+
+      {/* ==================== ACCOUNT MENU ==================== */}
       {user && accountMenuOpen && (
         <AccountMenu
           user={user}
