@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { Sparkles, X, Zap } from 'lucide-react';
 import type { CaptureItem, ItemSpace } from '../types';
 import { parseQuickCapture } from '../utils/parser';
+import { useImeGuard } from '../utils/ime';
 
 interface InterruptModalProps {
   currentItem: CaptureItem;
@@ -26,6 +27,7 @@ export function InterruptModal({
 }: InterruptModalProps) {
   const [urgentRaw, setUrgentRaw] = useState('');
   const [resumeNote, setResumeNote] = useState(currentItem.resumeNote || '');
+  const ime = useImeGuard();
 
   const parsedUrgent = useMemo(
     () =>
@@ -41,7 +43,7 @@ export function InterruptModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!urgentRaw.trim() || submitting) return;
+    if (ime.isComposing() || !urgentRaw.trim() || submitting) return;
     await onConfirm(resumeNote.trim(), {
       title: parsedUrgent.title,
       person: parsedUrgent.person,
@@ -90,6 +92,13 @@ export function InterruptModal({
             required
             autoFocus
             value={urgentRaw}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && ime.isImeEvent(e)) {
+                e.preventDefault();
+              }
+            }}
             onChange={(e) => setUrgentRaw(e.target.value)}
             placeholder="突然来什么急事？（直接写，如：张总急要测试账号，回车即切）"
           />
@@ -116,6 +125,13 @@ export function InterruptModal({
             type="text"
             maxLength={300}
             value={resumeNote}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && ime.isImeEvent(e)) {
+                e.preventDefault();
+              }
+            }}
             onChange={(e) => setResumeNote(e.target.value)}
             placeholder="选填：顺手记一句刚才停在哪里（比如：写到第3页数据）"
           />

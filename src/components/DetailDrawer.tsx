@@ -32,6 +32,7 @@ import {
   smartExtractFromItem,
   toDateTimeLocalValue,
 } from '../utils/parser';
+import { useImeGuard } from '../utils/ime';
 
 interface DetailDrawerProps {
   item: CaptureItem;
@@ -68,19 +69,38 @@ export function DetailDrawer({
   const [commandFeedback, setCommandFeedback] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'saved' | 'saving'>('saved');
 
-  // Lightweight inline micro-popovers (never shown as permanent form boxes!)
+  // Lightweight inline micro-popovers (never shown as permanent form boxes)
   const [showRemindPicker, setShowRemindPicker] = useState(false);
   const [showPersonInput, setShowPersonInput] = useState(false);
   const [personDraft, setPersonDraft] = useState(item.person);
   const [showSourcePicker, setShowSourcePicker] = useState(false);
   const [sourceDraft, setSourceDraft] = useState(item.source);
 
+  // Independent IME guards so composing Chinese never fires auto-save or Enter submits
+  const textIme = useImeGuard();
+  const stepEditIme = useImeGuard();
+  const newStepIme = useImeGuard();
+  const personIme = useImeGuard();
+  const sourceIme = useImeGuard();
+  const commandIme = useImeGuard();
+
   const debounceRef = useRef<number | null>(null);
+  const stepDebounceRef = useRef<number | null>(null);
   const dirtyTextRef = useRef(false);
+  const dirtyStepsRef = useRef(false);
+  const latestTextRef = useRef({ title: item.title, note: item.note, resumeNote: item.resumeNote });
+  const latestStepsRef = useRef<StepEntry[]>(parseSteps(item.steps));
+
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
+  const newStepInputRef = useRef<HTMLInputElement>(null);
 
-  // Sync local text buffers only when switching to a different item or external updates while clean
+  // Keep refs fresh for clean flush on blur / close
+  latestTextRef.current = { title, note, resumeNote };
+  latestStepsRef.current = steps;
+
+  // Only reset local editing buffers when opening a different item!
+  // Never stomp active Chinese input when Firestore echoes our own save back.
   useEffect(() => {
     setTitle(item.title);
     setNote(item.note);
@@ -89,17 +109,24 @@ export function DetailDrawer({
     setPersonDraft(item.person);
     setSourceDraft(item.source);
     dirtyTextRef.current = false;
-  }, [item.id, item.steps, item.person, item.source]);
+    dirtyStepsRef.current = false;
+    setShowRemindPicker(false);
+    setShowPersonInput(false);
+    setShowSourcePicker(false);
+  }, [item.id]);
 
+  // Sync external updates only when remote steps actually differ and user isn't editing/composing
   useEffect(() => {
-    if (!dirtyTextRef.current) {
-      setTitle(item.title);
-      setNote(item.note);
-      setResumeNote(item.resumeNote);
+    if (
+      !dirtyStepsRef.current &&
+      !stepEditIme.isComposing() &&
+      item.steps !== serializeSteps(latestStepsRef.current)
+    ) {
+      setSteps(parseSteps(item.steps));
     }
-  }, [item.title, item.note, item.resumeNote]);
+  }, [item.steps, stepEditIme]);
 
-  // Auto-resize title & note like a fluid document
+  // Auto-resize title & note smoothly
   useEffect(() => {
     const el = titleRef.current;
     if (!el) return;
@@ -131,38 +158,63 @@ export function DetailDrawer({
       window.clearTimeout(debounceRef.current);
       debounceRef.current = null;
     }
-    if (!dirtyTextRef.current) return;
-    const cleanTitle = title.trim();
+    if (!dirtyTextRef.current || textIme.isComposing()) return;
+    const { title: curTitle, note: curNote, resumeNote: curResume } = latestTextRef.current;
+    const cleanTitle = curTitle.trim();
     if (!cleanTitle) return;
     dirtyTextRef.current = false;
     void commitPatch({
       title: cleanTitle,
-      note: note.trim(),
-      resumeNote: resumeNote.trim(),
+      note: curNote.trim(),
+      resumeNote: curResume.trim(),
     });
-  }, [title, note, resumeNote, commitPatch]);
+  }, [commitPatch, textIme]);
 
   const scheduleTextSave = useCallback(() => {
     dirtyTextRef.current = true;
+    // Do NOT trigger debounced network saves mid-Pinyin composition!
+    if (textIme.isComposing()) return;
     setSyncState('saving');
     if (debounceRef.current) {
       window.clearTimeout(debounceRef.current);
     }
     debounceRef.current = window.setTimeout(() => {
       flushTextChanges();
-    }, 480);
-  }, [flushTextChanges]);
+    }, 750);
+  }, [flushTextChanges, textIme]);
+
+  const flushStepChanges = useCallback(() => {
+    if (stepDebounceRef.current) {
+      window.clearTimeout(stepDebounceRef.current);
+      stepDebounceRef.current = null;
+    }
+    if (!dirtyStepsRef.current || stepEditIme.isComposing()) return;
+    dirtyStepsRef.current = false;
+    void commitPatch({ steps: serializeSteps(latestStepsRef.current) });
+  }, [commitPatch, stepEditIme]);
+
+  const scheduleStepSave = useCallback(() => {
+    dirtyStepsRef.current = true;
+    if (stepEditIme.isComposing()) return;
+    setSyncState('saving');
+    if (stepDebounceRef.current) {
+      window.clearTimeout(stepDebounceRef.current);
+    }
+    stepDebounceRef.current = window.setTimeout(() => {
+      flushStepChanges();
+    }, 650);
+  }, [flushStepChanges, stepEditIme]);
 
   useEffect(() => {
     return () => {
-      if (debounceRef.current) {
-        window.clearTimeout(debounceRef.current);
-      }
+      if (debounceRef.current) window.clearTimeout(debounceRef.current);
+      if (stepDebounceRef.current) window.clearTimeout(stepDebounceRef.current);
     };
   }, []);
 
   function handleSafeClose() {
     flushTextChanges();
+    flushStepChanges();
     onClose();
   }
 
@@ -173,8 +225,9 @@ export function DetailDrawer({
         ...item,
         title,
         note,
+        steps: serializeSteps(steps),
       }),
-    [item, title, note]
+    [item, title, note, steps]
   );
 
   async function handleLaneSwitch(nextLane: ItemLane) {
@@ -228,27 +281,47 @@ export function DetailDrawer({
   async function toggleStepAt(index: number) {
     const next = steps.map((s, i) => (i === index ? { ...s, done: !s.done } : s));
     setSteps(next);
+    latestStepsRef.current = next;
+    dirtyStepsRef.current = false;
     await commitPatch({ steps: serializeSteps(next) });
+  }
+
+  function handleStepTextChange(index: number, nextText: string) {
+    const next = steps.map((s, i) => (i === index ? { ...s, text: nextText } : s));
+    setSteps(next);
+    latestStepsRef.current = next;
+    scheduleStepSave();
   }
 
   async function removeStepAt(index: number) {
     const next = steps.filter((_, i) => i !== index);
     setSteps(next);
+    latestStepsRef.current = next;
+    dirtyStepsRef.current = false;
     await commitPatch({ steps: serializeSteps(next) });
   }
 
   async function addNewStep() {
     const t = newStep.trim();
     if (!t) return;
-    const next = [...steps, { id: `st-${Date.now()}`, text: t, done: false }];
+    const next = [...steps, { id: `st-${Date.now()}-${Math.random()}`, text: t, done: false }];
     setSteps(next);
+    latestStepsRef.current = next;
     setNewStep('');
+    dirtyStepsRef.current = false;
     await commitPatch({ steps: serializeSteps(next) });
+    newStepInputRef.current?.focus();
   }
 
   async function handleSmartExtract() {
     if (!extractSuggestion) return;
     flushTextChanges();
+    flushStepChanges();
+    if (extractSuggestion.patch.steps !== undefined) {
+      const parsed = parseSteps(extractSuggestion.patch.steps);
+      setSteps(parsed);
+      latestStepsRef.current = parsed;
+    }
     await commitPatch(extractSuggestion.patch);
     setCommandFeedback(`已自动整理：${extractSuggestion.summary.join(' · ')}`);
     window.setTimeout(() => setCommandFeedback(null), 3200);
@@ -256,7 +329,7 @@ export function DetailDrawer({
 
   async function handleCommandSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!commandText.trim()) return;
+    if (commandIme.isComposing() || !commandText.trim()) return;
     const result = applyNaturalCommand(
       { ...item, title, note, steps: serializeSteps(steps) },
       commandText
@@ -268,7 +341,10 @@ export function DetailDrawer({
       dirtyTextRef.current = false;
     }
     if (result.patch.steps !== undefined) {
-      setSteps(parseSteps(result.patch.steps));
+      const parsed = parseSteps(result.patch.steps);
+      setSteps(parsed);
+      latestStepsRef.current = parsed;
+      dirtyStepsRef.current = false;
     }
     await commitPatch(result.patch);
     setCommandFeedback(`已更新：${result.summary.join(' · ')}`);
@@ -311,7 +387,7 @@ export function DetailDrawer({
               style={{ color: 'var(--ink-muted)' }}
               onClick={() => void onDelete(item)}
               aria-label="删除此事项"
-              title="删除（删除后不可恢复）"
+              title="删除（5秒内可撤回）"
             >
               <Trash2 size={16} />
             </button>
@@ -328,7 +404,7 @@ export function DetailDrawer({
 
         {/* Scrollable Freeform Paper Body */}
         <div className="canvas-body">
-          {/* Borderless Hero Title */}
+          {/* Borderless Hero Title — full Chinese IME composition support */}
           <textarea
             id="canvas-title-input"
             ref={titleRef}
@@ -336,6 +412,11 @@ export function DetailDrawer({
             rows={1}
             maxLength={200}
             value={title}
+            onCompositionStart={textIme.onCompositionStart}
+            onCompositionEnd={(e) => {
+              textIme.onCompositionEnd(e);
+              scheduleTextSave();
+            }}
             onChange={(e) => {
               setTitle(e.target.value);
               scheduleTextSave();
@@ -454,7 +535,7 @@ export function DetailDrawer({
             )}
           </div>
 
-          {/* Inline Micro-Popovers (only open when tapped) */}
+          {/* Inline Micro-Popovers */}
           {showRemindPicker && (
             <div className="inline-popover-strip">
               <button
@@ -516,14 +597,16 @@ export function DetailDrawer({
                 maxLength={60}
                 autoFocus
                 value={personDraft}
+                onCompositionStart={personIme.onCompositionStart}
+                onCompositionEnd={personIme.onCompositionEnd}
                 onChange={(e) => setPersonDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !personIme.isImeEvent(e)) {
                     e.preventDefault();
                     void commitPerson(personDraft);
                   }
                 }}
-                placeholder="输入相关人名字，回车保存"
+                placeholder="输入相关人名字"
               />
               <button
                 type="button"
@@ -564,15 +647,27 @@ export function DetailDrawer({
                 style={{ width: 110 }}
                 maxLength={40}
                 value={sourceDraft}
+                onCompositionStart={sourceIme.onCompositionStart}
+                onCompositionEnd={sourceIme.onCompositionEnd}
                 onChange={(e) => setSourceDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !sourceIme.isImeEvent(e)) {
                     e.preventDefault();
                     void commitSource(sourceDraft);
                   }
                 }}
                 placeholder="自定义来源"
               />
+              {sourceDraft.trim() && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ padding: '4px 9px', fontSize: 12 }}
+                  onClick={() => void commitSource(sourceDraft)}
+                >
+                  确定
+                </button>
+              )}
             </div>
           )}
 
@@ -585,6 +680,11 @@ export function DetailDrawer({
                 className="canvas-resume-input"
                 maxLength={300}
                 value={resumeNote}
+                onCompositionStart={textIme.onCompositionStart}
+                onCompositionEnd={(e) => {
+                  textIme.onCompositionEnd(e);
+                  scheduleTextSave();
+                }}
                 onChange={(e) => {
                   setResumeNote(e.target.value);
                   scheduleTextSave();
@@ -602,6 +702,11 @@ export function DetailDrawer({
             className="canvas-freeform-note"
             maxLength={2000}
             value={note}
+            onCompositionStart={textIme.onCompositionStart}
+            onCompositionEnd={(e) => {
+              textIme.onCompositionEnd(e);
+              scheduleTextSave();
+            }}
             onChange={(e) => {
               setNote(e.target.value);
               scheduleTextSave();
@@ -610,7 +715,7 @@ export function DetailDrawer({
             placeholder="这里像便签纸一样随便写或粘贴聊天原文、电话、要点、思考… 写完直接关掉，自动保存。"
           />
 
-          {/* Smart 1-Tap Extract Suggestion when unextracted info is detected in prose */}
+          {/* Smart 1-Tap Extract Suggestion */}
           {extractSuggestion && (
             <button
               id="canvas-smart-extract-btn"
@@ -625,37 +730,65 @@ export function DetailDrawer({
             </button>
           )}
 
-          {/* Lightweight Inline Checklist */}
+          {/* Directly Editable Inline Steps Checklist */}
           <div className="canvas-steps-block">
             {steps.length > 0 && (
-              <div className="inline-steps" style={{ background: 'transparent', border: 'none', padding: 0 }}>
+              <div className="editable-steps-list" aria-label="可编辑子步骤列表">
                 {steps.map((step, idx) => (
                   <div
                     key={step.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
+                    className={`editable-step-row ${step.done ? 'done' : ''}`}
                   >
                     <button
                       type="button"
-                      className={`inline-step-btn ${step.done ? 'done' : ''}`}
-                      style={{ flex: 1 }}
+                      className="editable-step-check"
                       onClick={() => void toggleStepAt(idx)}
+                      aria-label={step.done ? `取消完成「${step.text}」` : `完成「${step.text}」`}
+                      title={step.done ? '标记未完成' : '标记完成'}
                     >
                       <span className="step-box">
                         <Check size={10} strokeWidth={3} />
                       </span>
-                      <span>{step.text}</span>
                     </button>
+
+                    <input
+                      type="text"
+                      className="editable-step-input"
+                      maxLength={120}
+                      value={step.text}
+                      aria-label={`编辑第 ${idx + 1} 步`}
+                      onCompositionStart={stepEditIme.onCompositionStart}
+                      onCompositionEnd={(e) => {
+                        stepEditIme.onCompositionEnd(e);
+                        scheduleStepSave();
+                      }}
+                      onChange={(e) => handleStepTextChange(idx, e.target.value)}
+                      onBlur={() => {
+                        if (!step.text.trim()) {
+                          void removeStepAt(idx);
+                        } else {
+                          flushStepChanges();
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (stepEditIme.isImeEvent(e)) return;
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          flushStepChanges();
+                          newStepInputRef.current?.focus();
+                        } else if (e.key === 'Backspace' && step.text === '') {
+                          e.preventDefault();
+                          void removeStepAt(idx);
+                        }
+                      }}
+                    />
+
                     <button
                       type="button"
-                      className="icon-btn"
-                      style={{ width: 24, height: 24 }}
+                      className="icon-btn editable-step-del"
                       onClick={() => void removeStepAt(idx)}
-                      aria-label="移除步骤"
+                      aria-label="删除步骤"
+                      title="删除"
                     >
                       <X size={13} />
                     </button>
@@ -665,21 +798,36 @@ export function DetailDrawer({
             )}
 
             <div className="canvas-add-step-row">
-              <Plus size={14} color="var(--ink-muted)" />
+              <Plus size={14} color="var(--ink-muted)" style={{ flexShrink: 0 }} />
               <input
                 id="canvas-add-step-input"
+                ref={newStepInputRef}
                 type="text"
                 maxLength={120}
                 value={newStep}
+                onCompositionStart={newStepIme.onCompositionStart}
+                onCompositionEnd={newStepIme.onCompositionEnd}
                 onChange={(e) => setNewStep(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
+                    if (newStepIme.isImeEvent(e)) return;
                     e.preventDefault();
                     void addNewStep();
                   }
                 }}
-                placeholder="拆一小步（输入后回车，可随时勾选）"
+                placeholder="拆一小步…（点已有步骤文字即可直接修改）"
               />
+              {newStep.trim() && (
+                <button
+                  id="canvas-add-step-btn"
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => void addNewStep()}
+                >
+                  添加
+                </button>
+              )}
             </div>
           </div>
 
@@ -702,8 +850,15 @@ export function DetailDrawer({
               type="text"
               maxLength={200}
               value={commandText}
+              onCompositionStart={commandIme.onCompositionStart}
+              onCompositionEnd={commandIme.onCompositionEnd}
               onChange={(e) => setCommandText(e.target.value)}
-              placeholder="一句话快改… 如「明早10点提醒 等王总回复 急」或「加步骤：核对、发送」"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && commandIme.isImeEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
+              placeholder="一句话快改… 如「明早10点提醒 等王总回复 急」"
             />
             <button
               type="submit"

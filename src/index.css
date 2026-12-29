@@ -2459,3 +2459,75 @@ a:focus-visible {
     display: none;
   }
 }
+
+
+/* ==================== INLINE EDITABLE STEPS ==================== */
+.editable-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.editable-step-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  transition: background 140ms var(--ease-out);
+}
+
+.editable-step-row:hover,
+.editable-step-row:focus-within {
+  background: var(--bg-canvas);
+}
+
+.editable-step-check {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+}
+
+.editable-step-check:hover .step-box {
+  border-color: var(--pine);
+}
+
+.editable-step-row.done .step-box {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: #ffffff;
+}
+
+.editable-step-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 4px 2px;
+  font-size: 13.5px;
+  color: var(--ink-primary);
+}
+
+.editable-step-input:focus {
+  outline: none;
+}
+
+.editable-step-row.done .editable-step-input {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.editable-step-del {
+  width: 24px;
+  height: 24px;
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+.editable-step-row:hover .editable-step-del,
+.editable-step-row:focus-within .editable-step-del {
+  opacity: 1;
+}

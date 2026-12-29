@@ -29,6 +29,7 @@ import {
   parseQuickCapture,
   parseSteps,
 } from '../utils/parser';
+import { useImeGuard } from '../utils/ime';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -112,7 +113,9 @@ export function CaptureBar({
   const [dismissRemind, setDismissRemind] = useState(false);
   const [dismissPerson, setDismissPerson] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [settledText, setSettledText] = useState('');
 
+  const ime = useImeGuard();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
@@ -153,8 +156,8 @@ export function CaptureBar({
     };
   }, []);
 
-  const parsed = useMemo(() => {
-    const res = parseQuickCapture(text, {
+  const parseFor = (sourceText: string) => {
+    const res = parseQuickCapture(sourceText, {
       lane: overrideLane ?? 'todo',
       kind: overrideKind ?? (overrideLane === 'watch' ? 'info' : 'action'),
       space: overrideSpace ?? 'general',
@@ -169,25 +172,33 @@ export function CaptureBar({
       remindLabel: dismissRemind ? '' : res.remindLabel,
       person: dismissPerson ? '' : res.person,
     };
-  }, [
-    text,
-    overrideLane,
-    overrideKind,
-    overrideSpace,
-    overridePriority,
-    dismissRemind,
-    dismissPerson,
-  ]);
+  };
+
+  // Use settledText for live preview UI so Pinyin composition never jitters the card height
+  const parsed = useMemo(
+    () => parseFor(settledText),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      settledText,
+      overrideLane,
+      overrideKind,
+      overrideSpace,
+      overridePriority,
+      dismissRemind,
+      dismissPerson,
+    ]
+  );
 
   const multiItems = useMemo(() => {
     if (!onSubmitBatch) return [];
-    return detectMultiItems(text, overrideSpace ?? 'general');
-  }, [text, overrideSpace, onSubmitBatch]);
+    return detectMultiItems(settledText, overrideSpace ?? 'general');
+  }, [settledText, overrideSpace, onSubmitBatch]);
 
   const parsedStepCount = useMemo(() => parseSteps(parsed.steps).length, [parsed.steps]);
 
   function resetAll() {
     setText('');
+    setSettledText('');
     setOverridePriority(null);
     setDismissRemind(false);
     setDismissPerson(false);
@@ -225,7 +236,9 @@ export function CaptureBar({
     try {
       const clipText = (await navigator.clipboard.readText()).trim();
       if (!clipText) return;
-      setText((prev) => (prev ? `${prev}\n${clipText}` : clipText));
+      const merged = text ? `${text}\n${clipText}` : clipText;
+      setText(merged);
+      setSettledText(merged);
       setDismissRemind(false);
       setDismissPerson(false);
       textareaRef.current?.focus();
@@ -250,7 +263,11 @@ export function CaptureBar({
       rec.onresult = (event) => {
         const transcript = event.results[0]?.[0]?.transcript?.trim();
         if (transcript) {
-          setText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+          setText((prev) => {
+            const next = prev ? `${prev} ${transcript}` : transcript;
+            setSettledText(next);
+            return next;
+          });
         }
       };
       rec.onerror = () => setRecording(false);
@@ -265,24 +282,27 @@ export function CaptureBar({
 
   async function doSubmitSingle() {
     if (!text.trim() || submitting) return;
+    const latest = parseFor(text);
     const ok = await onSubmit({
-      title: parsed.title,
-      note: parsed.note,
-      lane: parsed.lane,
-      kind: parsed.kind,
-      space: parsed.space,
-      priority: parsed.priority,
-      person: parsed.person,
-      source: parsed.source,
-      remindAt: parsed.remindAt,
-      steps: parsed.steps,
+      title: latest.title,
+      note: latest.note,
+      lane: latest.lane,
+      kind: latest.kind,
+      space: latest.space,
+      priority: latest.priority,
+      person: latest.person,
+      source: latest.source,
+      remindAt: latest.remindAt,
+      steps: latest.steps,
     });
     if (ok) resetAll();
   }
 
   async function doSubmitMulti() {
-    if (!onSubmitBatch || multiItems.length < 2 || submitting) return;
-    const payloads: CaptureSubmitPayload[] = multiItems.map((m) => ({
+    if (!onSubmitBatch || submitting) return;
+    const latestMulti = detectMultiItems(text, overrideSpace ?? 'general');
+    if (latestMulti.length < 2) return;
+    const payloads: CaptureSubmitPayload[] = latestMulti.map((m) => ({
       title: m.title,
       note: m.note,
       lane: m.lane,
@@ -300,11 +320,13 @@ export function CaptureBar({
 
   function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
+    if (ime.isComposing()) return;
     void doSubmitSingle();
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      if (ime.isImeEvent(e)) return;
       e.preventDefault();
       void doSubmitSingle();
     }
@@ -331,9 +353,19 @@ export function CaptureBar({
           rows={1}
           maxLength={2200}
           value={text}
+          onCompositionStart={ime.onCompositionStart}
+          onCompositionEnd={(e) => {
+            ime.onCompositionEnd(e);
+            setSettledText(e.currentTarget.value);
+          }}
           onChange={(e) => {
-            setText(e.target.value);
-            if (!e.target.value.trim()) {
+            const val = e.target.value;
+            setText(val);
+            if (!ime.isComposing()) {
+              setSettledText(val);
+            }
+            if (!val.trim()) {
+              setSettledText('');
               setDismissRemind(false);
               setDismissPerson(false);
             }
@@ -366,8 +398,8 @@ export function CaptureBar({
         </div>
       </div>
 
-      {/* Live AI Smart Understanding Pills — clickable to adjust, zero form fields */}
-      {hasTyped && (
+      {/* Live AI Smart Understanding Pills — updates cleanly after Chinese IME commit */}
+      {settledText.trim().length > 0 && (
         <div className="smart-strip" aria-live="polite">
           <span className="smart-strip-lead">
             <Sparkles size={12} /> 自动归类
