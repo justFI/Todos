@@ -1,11 +1,11 @@
 {
   "name": "Unlost · 不漏",
   "short_name": "Unlost",
-  "description": "Zero-form capture, interruption recovery, and watch-list sync across phone and desktop.",
+  "description": "Multi-thread focus stage, live reminders, zero-form capture, and cross-device sync.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F6F4EF",
-  "theme_color": "#1F5C48",
+  "background_color": "#F7F7F8",
+  "theme_color": "#18181B",
   "icons": [
     {
       "src": "/favicon.svg",

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -40,7 +41,7 @@ import {
   subscribeUserItems,
   updateItem,
 } from './services/itemsService';
-import type { ActiveView, CaptureItem, ItemSpace, SpaceFilter } from './types';
+import type { ActiveView, CaptureItem, ItemLane, ItemSpace, SpaceFilter } from './types';
 import {
   isOverdue,
   isSameLocalDay,
@@ -49,9 +50,11 @@ import {
   sortActiveItems,
   sortDoneItems,
 } from './utils/parser';
+import { playReminderChime } from './utils/chime';
 import { CaptureBar, type CaptureSubmitPayload } from './components/CaptureBar';
 import { ItemCard } from './components/ItemCard';
 import { FocusStage } from './components/FocusStage';
+import { ReminderAlertDeck } from './components/ReminderAlertDeck';
 import { CommandPalette } from './components/CommandPalette';
 import { InterruptModal } from './components/InterruptModal';
 import { DetailDrawer } from './components/DetailDrawer';
@@ -66,6 +69,8 @@ interface ToastState {
   undoDeletedItem?: CaptureItem;
 }
 
+const DEFAULT_TITLE = 'Unlost · 不漏 — 随时接住每一件事';
+
 function formatTodayBadge(): string {
   const now = new Date();
   const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -75,6 +80,13 @@ function formatTodayBadge(): string {
 function getInitialTheme(): 'light' | 'dark' {
   if (typeof window === 'undefined') return 'light';
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function getNotifPermission(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
 }
 
 export function App() {
@@ -95,6 +107,7 @@ export function App() {
   const [showStandaloneLink, setShowStandaloneLink] = useState(false);
 
   const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureDefaultLane, setCaptureDefaultLane] = useState<ItemLane>('todo');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [interruptTarget, setInterruptTarget] = useState<CaptureItem | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -103,9 +116,26 @@ export function App() {
   const [kbdFocusIdx, setKbdFocusIdx] = useState<number>(-1);
   const [toast, setToast] = useState<ToastState | null>(null);
 
+  // Live Reminder Watcher state
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(getNotifPermission);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [dismissedDueKeys, setDismissedDueKeys] = useState<Set<string>>(() => new Set());
+  const notifiedDueKeysRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // 10-second live heartbeat so due reminders trigger automatically right on time
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 10_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     let unsubItems: (() => void) | null = null;
@@ -167,6 +197,89 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const requestSystemNotification = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPermission(res);
+      if (res === 'granted') {
+        showToast('已开启系统到点提醒，切去别的标签页也能收到通知');
+      }
+    } catch {
+      // Ignore permission prompt cancellation
+    }
+  }, [showToast]);
+
+  // Compute live due reminders across all active items
+  const activeDueItems = useMemo(() => {
+    return items
+      .filter((item) => {
+        if (item.lane === 'done' || !item.remindAt) return false;
+        const ts = Date.parse(item.remindAt);
+        if (Number.isNaN(ts) || ts > nowTick) return false;
+        const key = `${item.id}@${item.remindAt}`;
+        return !dismissedDueKeys.has(key);
+      })
+      .sort((a, b) => Date.parse(a.remindAt) - Date.parse(b.remindAt));
+  }, [items, nowTick, dismissedDueKeys]);
+
+  // Fire chime + OS notification + dynamic browser tab title when new reminders hit
+  useEffect(() => {
+    if (activeDueItems.length > 0) {
+      document.title = `🔔 (${activeDueItems.length}) 到点提醒 · Unlost`;
+    } else {
+      document.title = DEFAULT_TITLE;
+    }
+
+    const newlyTriggered = activeDueItems.filter((item) => {
+      const key = `${item.id}@${item.remindAt}`;
+      return !notifiedDueKeysRef.current.has(key);
+    });
+
+    if (newlyTriggered.length === 0) return;
+
+    for (const item of newlyTriggered) {
+      const key = `${item.id}@${item.remindAt}`;
+      notifiedDueKeysRef.current.add(key);
+
+      if (notifPermission === 'granted' && typeof Notification !== 'undefined') {
+        try {
+          const notif = new Notification(`⏰ 到点提醒：${item.title}`, {
+            body:
+              [item.person ? `@${item.person}` : '', item.note || '点击回到 Unlost 查看处理']
+                .filter(Boolean)
+                .join(' · ')
+                .slice(0, 120),
+            icon: '/favicon.svg',
+            tag: key,
+          });
+          notif.onclick = () => {
+            window.focus();
+            setSelectedItemId(item.id);
+            notif.close();
+          };
+        } catch {
+          // Fallback to in-app ReminderAlertDeck already visible
+        }
+      }
+    }
+
+    if (soundEnabled) {
+      playReminderChime();
+    }
+  }, [activeDueItems, notifPermission, soundEnabled]);
+
+  useEffect(() => {
+    return () => {
+      document.title = DEFAULT_TITLE;
+    };
+  }, []);
+
+  function openCapture(lane?: ItemLane) {
+    setCaptureDefaultLane(lane ?? (activeView === 'watch' ? 'watch' : 'todo'));
+    setCaptureOpen(true);
+  }
+
   async function ensureSignedIn(): Promise<User | null> {
     if (auth.currentUser) return auth.currentUser;
     setAuthBusy(true);
@@ -195,7 +308,7 @@ export function App() {
       await createItem(signedInUser.uid, payload);
       const laneName =
         payload.lane === 'now'
-          ? '此刻专注'
+          ? '并行专注台'
           : payload.lane === 'watch'
           ? payload.kind === 'waiting'
             ? '等回复'
@@ -266,7 +379,11 @@ export function App() {
           kind: lane === 'watch' && item.kind === 'action' ? 'info' : item.kind,
         });
         const label =
-          lane === 'now' ? '已拉上此刻专注舞台' : lane === 'watch' ? '已挂入留意雷达' : '已移回待做';
+          lane === 'now'
+            ? '已加入并行专注台'
+            : lane === 'watch'
+            ? '已挂入留意雷达'
+            : '已移回待做';
         showToast(label);
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : '移动失败，请重试。');
@@ -300,6 +417,24 @@ export function App() {
     [showToast]
   );
 
+  const handleSnoozeMinutes = useCallback(
+    async (item: CaptureItem, mins: number) => {
+      const nextIso = new Date(Date.now() + mins * 60_000).toISOString();
+      const label = mins >= 60 ? `已推迟 ${Math.round(mins / 60)} 小时后提醒` : `已推迟 ${mins} 分钟后提醒`;
+      await handleSnooze(item, nextIso, label);
+    },
+    [handleSnooze]
+  );
+
+  const handleDismissDue = useCallback((item: CaptureItem) => {
+    const key = `${item.id}@${item.remindAt}`;
+    setDismissedDueKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
   const handleToggleStep = useCallback(async (item: CaptureItem, nextSteps: string) => {
     try {
       await updateItem(item.id, { steps: nextSteps });
@@ -330,7 +465,7 @@ export function App() {
   async function handleResumeInterrupted(item: CaptureItem) {
     try {
       await resumeInterruptedItem(item);
-      showToast('已切回中断现场继续');
+      showToast('已切回并行专注台继续');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '恢复失败。');
     }
@@ -395,7 +530,7 @@ export function App() {
     setSubmitting(true);
     try {
       await seedStarterExamples(user.uid);
-      showToast('已放入 3 条示例，试试顶部专注台的「急事插队」');
+      showToast('已放入 3 条示例，点击任意任务可拉入并行专注台');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '导入示例失败。');
     } finally {
@@ -413,22 +548,22 @@ export function App() {
       sortActiveItems(
         scopedItems.filter((i) => i.lane !== 'done' && i.lane !== 'now' && i.interrupted)
       ),
-    [scopedItems]
+    [scopedItems, nowTick]
   );
 
   const nowItems = useMemo(
     () => sortActiveItems(scopedItems.filter((i) => i.lane === 'now')),
-    [scopedItems]
+    [scopedItems, nowTick]
   );
 
   const todoItems = useMemo(
     () => sortActiveItems(scopedItems.filter((i) => i.lane === 'todo')),
-    [scopedItems]
+    [scopedItems, nowTick]
   );
 
   const watchItems = useMemo(
     () => sortActiveItems(scopedItems.filter((i) => i.lane === 'watch')),
-    [scopedItems]
+    [scopedItems, nowTick]
   );
 
   const doneItems = useMemo(
@@ -458,7 +593,7 @@ export function App() {
 
   const watchAttentionCount = useMemo(
     () => watchItems.filter((i) => isOverdue(i.remindAt) || isStaleWatch(i)).length,
-    [watchItems]
+    [watchItems, nowTick]
   );
 
   const selectedItem = useMemo(
@@ -478,7 +613,7 @@ export function App() {
     }
   }, [navigableStream.length, kbdFocusIdx]);
 
-  // Superhuman-grade global keyboard flow (100% Chinese IME protected)
+  // Global keyboard shortcuts (100% Chinese IME protected)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229) return;
@@ -521,6 +656,7 @@ export function App() {
       const key = e.key.toLowerCase();
       if (key === '/' || key === 'n') {
         e.preventDefault();
+        setCaptureDefaultLane(activeView === 'watch' ? 'watch' : 'todo');
         setCaptureOpen(true);
       } else if (key === 'i' && nowItems[0]) {
         e.preventDefault();
@@ -530,9 +666,7 @@ export function App() {
         setKbdFocusIdx((idx) => (idx + 1) % navigableStream.length);
       } else if (key === 'k' && navigableStream.length > 0) {
         e.preventDefault();
-        setKbdFocusIdx((idx) =>
-          idx <= 0 ? navigableStream.length - 1 : idx - 1
-        );
+        setKbdFocusIdx((idx) => (idx <= 0 ? navigableStream.length - 1 : idx - 1));
       } else if (kbdFocusIdx >= 0 && navigableStream[kbdFocusIdx]) {
         const focused = navigableStream[kbdFocusIdx];
         if (key === 'f' && focused.lane !== 'done') {
@@ -557,6 +691,7 @@ export function App() {
     selectedItemId,
     summaryOpen,
     captureOpen,
+    activeView,
     nowItems,
     navigableStream,
     kbdFocusIdx,
@@ -574,7 +709,6 @@ export function App() {
       {/* ==================== FLOATING GLASS TOP BAR ==================== */}
       <header className="glass-topbar">
         <div className="glass-topbar-inner">
-          {/* Brand + Ambient Date */}
           <div className="topbar-left">
             <button
               type="button"
@@ -590,7 +724,6 @@ export function App() {
             <span className="topbar-date tabular">{formatTodayBadge()}</span>
           </div>
 
-          {/* Center Spatial Navigation Pill (Desktop) */}
           <nav className="topbar-center-nav" aria-label="主视图切换">
             <div className="nav-capsule">
               <button
@@ -600,6 +733,9 @@ export function App() {
                 onClick={() => setActiveView('overview')}
               >
                 聚焦台
+                {nowItems.length > 0 && (
+                  <span className="nav-cap-num active-dot tabular">{nowItems.length}</span>
+                )}
               </button>
               <button
                 id="nav-todo"
@@ -655,7 +791,6 @@ export function App() {
             </div>
           </nav>
 
-          {/* Right Quick Utilities + Account */}
           <div className="topbar-right">
             <button
               id="topbar-cmd-btn"
@@ -669,6 +804,19 @@ export function App() {
               <span className="kbd">⌘K</span>
             </button>
 
+            {user && notifPermission === 'default' && (
+              <button
+                id="topbar-notif-btn"
+                type="button"
+                className="icon-btn"
+                onClick={() => void requestSystemNotification()}
+                aria-label="开启系统到点提醒"
+                title="开启系统到点弹窗通知"
+              >
+                <Bell size={16} />
+              </button>
+            )}
+
             {user && items.length > 0 && (
               <button
                 id="header-triage-btn"
@@ -679,9 +827,9 @@ export function App() {
                   setTriageOpen((v) => !v);
                 }}
                 aria-label="帮我理一理"
-                title="✨ 帮我理一理"
+                title="帮我理一理"
               >
-                <Sparkles size={17} />
+                <Sparkles size={16} />
               </button>
             )}
 
@@ -693,7 +841,7 @@ export function App() {
               aria-label="生成今日小结"
               title="生成今日小结"
             >
-              <FileText size={17} />
+              <FileText size={16} />
             </button>
 
             <button
@@ -704,7 +852,7 @@ export function App() {
               aria-label={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
               title={theme === 'light' ? '深色模式' : '浅色模式'}
             >
-              {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
+              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
             </button>
 
             {user ? (
@@ -743,7 +891,7 @@ export function App() {
       {/* ==================== MAIN SPATIAL WORKSPACE ==================== */}
       <main className="spatial-main">
         <div className="spatial-container">
-          {/* Mobile Compact Space Filter Strip */}
+          {/* Mobile Space Filter Strip */}
           <div className="mobile-space-row" role="group" aria-label="手机场景切换">
             {(['all', 'work', 'life'] as const).map((sp) => (
               <button
@@ -764,9 +912,26 @@ export function App() {
               </button>
             ))}
             <span className="mobile-rhythm-stat tabular">
-              待做 {todoItems.length} · 留意 {watchItems.length} · 已做 {doneToday.length}
+              专注 {nowItems.length} · 待做 {todoItems.length} · 留意 {watchItems.length}
             </span>
           </div>
+
+          {/* LIVE DUE REMINDER ALERT DECK */}
+          {user && activeDueItems.length > 0 && (
+            <ReminderAlertDeck
+              dueItems={activeDueItems}
+              notifPermission={notifPermission}
+              onRequestNotif={() => void requestSystemNotification()}
+              onComplete={(item) => void handleComplete(item)}
+              onFocus={(item) => {
+                handleDismissDue(item);
+                void handleMoveLane(item, 'now');
+              }}
+              onSnoozeMinutes={(item, mins) => void handleSnoozeMinutes(item, mins)}
+              onDismiss={handleDismissDue}
+              onSelect={(item) => setSelectedItemId(item.id)}
+            />
+          )}
 
           {/* Auth / Error Alert Banner */}
           {bannerError && (
@@ -807,9 +972,9 @@ export function App() {
               <div className="hero-welcome-card">
                 <div className="hero-welcome-top">
                   <div>
-                    <h1>接住每一件被打断的事</h1>
+                    <h1>多线并行，事事不漏</h1>
                     <p className="hero-welcome-sub">
-                      专为多事并行、高频被打断的人打造。手机与电脑实时同步，点下方「＋」即可随手记。
+                      专为多 Agent 并行与高频被打断打造的轻盈工作台。手机电脑实时同步，到点准时响铃提醒。
                     </p>
                   </div>
                   <button
@@ -826,24 +991,24 @@ export function App() {
 
                 <div className="pillar-grid">
                   <div className="pillar-item">
-                    <span className="pillar-num">01</span>
-                    <h3>深墨专注舞台 · 急事插队不丢线</h3>
+                    <span className="pillar-num pine">01</span>
+                    <h3>多线并行专注台</h3>
                     <p>
-                      正忙 A 时突然来急事 B，按一下「急事插队」自动挂起断点；忙完 B 一键切回原现场。
+                      同时跟进多个 Agent 或多项核心任务时，所有进行中的专注线并排清晰呈现，各自独立计时与推进。
                     </p>
                   </div>
                   <div className="pillar-item">
                     <span className="pillar-num amber">02</span>
-                    <h3>独立留意雷达 · 口头交代绝不漏</h3>
+                    <h3>到点实时强提醒 + 留意雷达</h3>
                     <p>
-                      等别人回复、要留意关注的事并行展示在右侧雷达，到点或搁置超 1 天自动升温提醒。
+                      到点自动弹出提醒卡、响铃、闪烁标签页并推送系统通知，支持一键延后 10 分钟或直接拉上专注。
                     </p>
                   </div>
                   <div className="pillar-item">
-                    <span className="pillar-num pine">03</span>
-                    <h3>零表单自由画布 · 粘贴聊天一键拆</h3>
+                    <span className="pillar-num">03</span>
+                    <h3>零表单自由画布 · 粘贴一键拆</h3>
                     <p>
-                      不用填一堆表单，点「＋」粘贴整段聊天自动拆成多条；点开事项像便签纸一样随时改。
+                      点下方「＋」粘贴整段聊天自动拆成多条；点开事项就是自动保存的自由纸面，随时直接改步骤。
                     </p>
                   </div>
                 </div>
@@ -863,15 +1028,15 @@ export function App() {
             <div className="empty-card">
               <div className="empty-title">此刻无比清爽，还没有待处理事项</div>
               <div className="empty-desc">
-                点下方「＋」或按 <code>/</code> 随时记下最怕忘的事（支持粘贴整段聊天自动拆条），或一键放入示例体验专注舞台。
+                点下方「＋」或按 <code>/</code> 随时记下最怕忘的事（支持粘贴整段聊天自动拆条），或一键放入示例体验多线专注台。
               </div>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
                 <button
                   type="button"
                   className="btn-primary"
-                  onClick={() => setCaptureOpen(true)}
+                  onClick={() => openCapture('now')}
                 >
-                  <Plus size={15} /> 记下第一件事
+                  <Plus size={15} /> 新开第一条专注线
                 </button>
                 <button
                   id="seed-examples-btn"
@@ -886,7 +1051,7 @@ export function App() {
             </div>
           )}
 
-          {/* Smart Triage Banner (when toggled) */}
+          {/* Smart Triage Banner */}
           {user && triageOpen && items.length > 0 && (
             <TriageBanner
               items={scopedItems}
@@ -897,15 +1062,16 @@ export function App() {
             />
           )}
 
-          {/* ==================== VIEW 1: OVERVIEW (SPATIAL DECK) ==================== */}
+          {/* ==================== VIEW 1: OVERVIEW (MULTI-AGENT SPATIAL DECK) ==================== */}
           {user && !loadingItems && items.length > 0 && activeView === 'overview' && (
             <div className="spatial-deck">
-              <h1 className="sr-only">Unlost 聚焦台</h1>
+              <h1 className="sr-only">Unlost 多线专注台</h1>
 
-              {/* Top Hero: Focus Monolith + Interrupted Thread Stack */}
+              {/* Parallel Multi-Agent Focus Grid */}
               <FocusStage
                 nowItems={nowItems}
                 interruptedItems={interruptedItems}
+                nowTick={nowTick}
                 onComplete={(item) => void handleComplete(item)}
                 onInterrupt={(item) => setInterruptTarget(item)}
                 onMoveLane={(item, lane) => void handleMoveLane(item, lane)}
@@ -913,12 +1079,11 @@ export function App() {
                 onDismissInterrupted={(item) => void handleDismissInterrupted(item)}
                 onToggleStep={(item, steps) => void handleToggleStep(item, steps)}
                 onSelect={(item) => setSelectedItemId(item.id)}
-                onQuickAdd={() => setCaptureOpen(true)}
+                onAddFocusedTask={() => openCapture('now')}
               />
 
-              {/* Asymmetric 2-Column Split: Action Stream (Left) + Watch Radar & Done Pulse (Right) */}
+              {/* Asymmetric 2-Column Split: Action Stream + Watch Radar */}
               <div className="spatial-split">
-                {/* LEFT COLUMN: Action Stream (Todo) */}
                 <section className="stream-column" aria-label="接下来要做">
                   <div className="col-head">
                     <div className="col-title-wrap">
@@ -960,7 +1125,6 @@ export function App() {
                   )}
                 </section>
 
-                {/* RIGHT COLUMN: Watch Radar + Today's Done Pulse */}
                 <aside className="radar-column" aria-label="留意雷达与今日完成">
                   <div className="col-head">
                     <div className="col-title-wrap">
@@ -995,12 +1159,9 @@ export function App() {
                       ))}
                     </div>
                   ) : (
-                    <div className="quiet-empty">
-                      暂无挂着的留意或等回复事项。
-                    </div>
+                    <div className="quiet-empty">暂无挂着的留意或等回复事项。</div>
                   )}
 
-                  {/* Compact Done Today Pulse */}
                   {doneToday.length > 0 && (
                     <div className="done-pulse-box">
                       <div className="done-pulse-head">
@@ -1109,7 +1270,7 @@ export function App() {
                 <div className="empty-card">
                   <div className="empty-title">没有挂着的留意或等回复事项</div>
                   <div className="empty-desc">
-                    口头交代要注意的事、等别人回复的事，都会自动汇集到这里。
+                    口头交代要注意的事、等别人或 Agent 产出的事，都会汇集在这里。
                   </div>
                 </div>
               )}
@@ -1207,7 +1368,7 @@ export function App() {
           id="desktop-quick-add-fab"
           type="button"
           className="dock-primary-btn"
-          onClick={() => setCaptureOpen(true)}
+          onClick={() => openCapture()}
         >
           <Plus size={18} strokeWidth={2.7} />
           <span>记一笔</span>
@@ -1262,7 +1423,7 @@ export function App() {
           id="mobile-quick-add-fab"
           type="button"
           className="mobile-dock-plus"
-          onClick={() => setCaptureOpen(true)}
+          onClick={() => openCapture()}
           aria-label="快速记一笔"
         >
           <Plus size={22} strokeWidth={2.6} />
@@ -1311,7 +1472,9 @@ export function App() {
                 marginBottom: 10,
               }}
             >
-              <strong style={{ fontSize: 15 }}>随手记一笔</strong>
+              <strong style={{ fontSize: 15 }}>
+                {captureDefaultLane === 'now' ? '新开一条并行专注' : '随手记一笔'}
+              </strong>
               <button
                 type="button"
                 className="icon-btn"
@@ -1324,7 +1487,7 @@ export function App() {
             <CaptureBar
               inputId="quick-capture-input"
               defaultSpace={defaultCaptureSpace}
-              defaultLane={activeView === 'watch' ? 'watch' : 'todo'}
+              defaultLane={captureDefaultLane}
               autoFocus
               submitting={submitting}
               onSubmit={handleCaptureSubmit}
@@ -1342,7 +1505,7 @@ export function App() {
           hasNowItem={Boolean(nowItems[0])}
           onClose={() => setPaletteOpen(false)}
           onSelectItem={(item) => setSelectedItemId(item.id)}
-          onQuickCapture={() => setCaptureOpen(true)}
+          onQuickCapture={() => openCapture()}
           onQuickInterrupt={() => {
             if (nowItems[0]) setInterruptTarget(nowItems[0]);
           }}
@@ -1360,6 +1523,8 @@ export function App() {
         <AccountMenu
           user={user}
           theme={theme}
+          notifPermission={notifPermission}
+          soundEnabled={soundEnabled}
           stats={{
             active: nowItems.length + todoItems.length,
             watch: watchItems.length,
@@ -1367,6 +1532,8 @@ export function App() {
           }}
           onClose={() => setAccountMenuOpen(false)}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onRequestNotif={() => void requestSystemNotification()}
+          onToggleSound={() => setSoundEnabled((v) => !v)}
           onOpenSummary={() => setSummaryOpen(true)}
           onSignOut={() => void signOutUser()}
         />

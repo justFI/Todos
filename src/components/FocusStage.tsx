@@ -1,20 +1,28 @@
 import { useEffect, useState } from 'react';
 import {
+  Bell,
   Check,
+  Eye,
+  Flame,
   Pause,
-  Play,
   Plus,
   RotateCcw,
-  Timer,
   UserRound,
   Zap,
 } from 'lucide-react';
 import type { CaptureItem, StepEntry } from '../types';
-import { formatRelativeTime, parseSteps, serializeSteps } from '../utils/parser';
+import {
+  formatRelativeTime,
+  formatRemindLabel,
+  isOverdue,
+  parseSteps,
+  serializeSteps,
+} from '../utils/parser';
 
 interface FocusStageProps {
   nowItems: CaptureItem[];
   interruptedItems: CaptureItem[];
+  nowTick: number;
   onComplete: (item: CaptureItem) => void;
   onInterrupt: (item: CaptureItem) => void;
   onMoveLane: (item: CaptureItem, lane: 'now' | 'todo' | 'watch') => void;
@@ -22,18 +30,24 @@ interface FocusStageProps {
   onDismissInterrupted: (item: CaptureItem) => void;
   onToggleStep: (item: CaptureItem, nextSteps: string) => void;
   onSelect: (item: CaptureItem) => void;
-  onQuickAdd: () => void;
+  onAddFocusedTask: () => void;
 }
 
-function formatElapsed(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+function formatDurationSince(iso: string, nowMs: number): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '进行中';
+  const diffMin = Math.max(0, Math.floor((nowMs - ts) / 60_000));
+  if (diffMin < 1) return '刚刚开始';
+  if (diffMin < 60) return `已进行 ${diffMin}m`;
+  const h = Math.floor(diffMin / 60);
+  const m = diffMin % 60;
+  return m > 0 ? `已进行 ${h}h ${m}m` : `已进行 ${h}h`;
 }
 
 export function FocusStage({
   nowItems,
   interruptedItems,
+  nowTick,
   onComplete,
   onInterrupt,
   onMoveLane,
@@ -41,49 +55,37 @@ export function FocusStage({
   onDismissInterrupted,
   onToggleStep,
   onSelect,
-  onQuickAdd,
+  onAddFocusedTask,
 }: FocusStageProps) {
-  const primary = nowItems[0] ?? null;
-  const secondaryNow = nowItems.slice(1);
-
-  const [timerRunning, setTimerRunning] = useState(true);
-  const [elapsedSec, setElapsedSec] = useState(0);
-
-  // Reset ambient timer cleanly when the primary focused task changes
-  useEffect(() => {
-    setElapsedSec(0);
-    setTimerRunning(true);
-  }, [primary?.id]);
+  const [liveNow, setLiveNow] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!primary || !timerRunning) return;
-    const id = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [primary, timerRunning]);
-
-  const primarySteps = primary ? parseSteps(primary.steps) : [];
-  const doneStepCount = primarySteps.filter((s) => s.done).length;
-  const progressPct =
-    primarySteps.length > 0 ? Math.round((doneStepCount / primarySteps.length) * 100) : 0;
+    setLiveNow(nowTick || Date.now());
+  }, [nowTick]);
 
   function handleStepToggle(item: CaptureItem, steps: StepEntry[], idx: number) {
     const next = steps.map((s, i) => (i === idx ? { ...s, done: !s.done } : s));
     onToggleStep(item, serializeSteps(next));
   }
 
+  const gridClass =
+    nowItems.length === 1
+      ? 'focus-grid single'
+      : nowItems.length === 2
+      ? 'focus-grid two'
+      : 'focus-grid multi';
+
   return (
-    <section className="focus-stage-wrap" aria-label="此刻专注舞台">
-      {/* Paused Thread Stack — browser-tab-like recovery pills for interrupted work */}
+    <section className="focus-stage-wrap" aria-label="此刻并行专注台">
+      {/* Interrupted Thread Recovery Pills */}
       {interruptedItems.length > 0 && (
         <div className="thread-stack" role="region" aria-label="刚才被打断的任务线程">
           <div className="thread-stack-label">
             <RotateCcw size={13} />
             <span>
-              {primary
-                ? `已挂起 ${interruptedItems.length} 个中断现场`
-                : '急事已清！一键切回刚才被打断的事'}
+              {nowItems.length > 0
+                ? `有 ${interruptedItems.length} 条被打断的线程等待接回`
+                : '急事已清！一键切回刚才被打断的任务'}
             </span>
           </div>
           <div className="thread-pills">
@@ -110,13 +112,12 @@ export function FocusStage({
                     className="thread-resume-btn"
                     onClick={() => onResumeInterrupted(item)}
                   >
-                    切回继续
+                    切回专注
                   </button>
                   <button
                     type="button"
                     className="thread-park-btn"
                     onClick={() => onDismissInterrupted(item)}
-                    title="不再置顶，保留在待做中"
                   >
                     放待做
                   </button>
@@ -127,171 +128,171 @@ export function FocusStage({
         </div>
       )}
 
-      {/* Primary Hero Focus Monolith */}
-      {primary ? (
-        <div className="focus-monolith" data-item-id={primary.id}>
-          <div className="focus-monolith-top">
-            <div className="focus-eyebrow">
-              <span className="focus-live-dot" aria-hidden="true" />
-              <span>此刻专注</span>
-              {primary.priority === 'urgent' && (
-                <span className="focus-chip-urgent">急事</span>
-              )}
-              {primary.space === 'work' && <span className="focus-chip-soft">工作</span>}
-              {primary.space === 'life' && <span className="focus-chip-soft">生活</span>}
-              {primary.person && (
-                <span className="focus-chip-soft">
-                  <UserRound size={11} /> @{primary.person}
-                </span>
-              )}
-              {primary.source && <span className="focus-chip-soft">{primary.source}</span>}
-            </div>
+      {/* Parallel Focus Header */}
+      <div className="focus-stage-head">
+        <div className="col-title-wrap">
+          <span className="focus-status-dot" aria-hidden="true" />
+          <h2>此刻并行专注</h2>
+          <span className="focus-count-pill tabular">{nowItems.length} 项进行中</span>
+        </div>
+        <button
+          id="focus-add-parallel-btn"
+          type="button"
+          className="focus-new-btn"
+          onClick={onAddFocusedTask}
+        >
+          <Plus size={13} /> 新开专注线
+        </button>
+      </div>
 
-            <button
-              type="button"
-              className="focus-timer-pill tabular"
-              onClick={() => setTimerRunning((v) => !v)}
-              title={timerRunning ? '点击暂停计时' : '点击继续计时'}
-            >
-              <Timer size={13} />
-              <span>{formatElapsed(elapsedSec)}</span>
-              {timerRunning ? <Pause size={11} /> : <Play size={11} />}
-            </button>
-          </div>
+      {/* Multi-Thread / Multi-Agent Parallel Focus Grid */}
+      {nowItems.length > 0 ? (
+        <div className={gridClass}>
+          {nowItems.map((item, idx) => {
+            const steps = parseSteps(item.steps);
+            const doneCount = steps.filter((s) => s.done).length;
+            const pct = steps.length > 0 ? Math.round((doneCount / steps.length) * 100) : 0;
+            const overdue = isOverdue(item.remindAt);
 
-          <div
-            className="focus-monolith-body"
-            onClick={() => onSelect(primary)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onSelect(primary);
-              }
-            }}
-          >
-            <h2 className="focus-monolith-title">{primary.title}</h2>
-            {primary.resumeNote && (
-              <div className="focus-resume-line">上次停在：{primary.resumeNote}</div>
-            )}
-            {primary.note && <p className="focus-monolith-note">{primary.note}</p>}
-          </div>
+            return (
+              <article
+                key={item.id}
+                className={`focus-card ${item.priority === 'urgent' ? 'is-urgent' : ''} ${
+                  overdue ? 'is-overdue' : ''
+                }`}
+                data-item-id={item.id}
+              >
+                <div className="focus-card-top">
+                  <div className="focus-card-tags">
+                    <span className="focus-slot-tag tabular">#{idx + 1}</span>
+                    {item.priority === 'urgent' && (
+                      <span className="meta-pill urgent">
+                        <Flame size={10} /> 急
+                      </span>
+                    )}
+                    {item.space === 'work' && <span className="meta-pill work">工作</span>}
+                    {item.space === 'life' && <span className="meta-pill life">生活</span>}
+                    {item.person && (
+                      <span className="meta-pill">
+                        <UserRound size={10} /> @{item.person}
+                      </span>
+                    )}
+                    {item.source && <span className="meta-pill">{item.source}</span>}
+                  </div>
+                  <span className="focus-elapsed tabular">
+                    {formatDurationSince(item.updatedAt || item.createdAt, liveNow)}
+                  </span>
+                </div>
 
-          {primarySteps.length > 0 && (
-            <div className="focus-steps-wrap">
-              <div className="focus-progress-head tabular">
-                <span>执行进度</span>
-                <span>
-                  {doneStepCount}/{primarySteps.length} · {progressPct}%
-                </span>
-              </div>
-              <div className="focus-progress-track" aria-hidden="true">
                 <div
-                  className="focus-progress-fill"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-              <div className="focus-steps-list">
-                {primarySteps.map((step, idx) => (
-                  <button
-                    key={step.id}
-                    type="button"
-                    className={`focus-step-row ${step.done ? 'done' : ''}`}
-                    onClick={() => handleStepToggle(primary, primarySteps, idx)}
-                  >
-                    <span className="focus-step-box">
-                      <Check size={10} strokeWidth={3} />
-                    </span>
-                    <span>{step.text}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+                  className="focus-card-body"
+                  onClick={() => onSelect(item)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelect(item);
+                    }
+                  }}
+                >
+                  <h3 className="focus-card-title">{item.title}</h3>
+                  {item.resumeNote && (
+                    <div className="focus-card-resume">断点：{item.resumeNote}</div>
+                  )}
+                  {item.note && <p className="focus-card-note">{item.note}</p>}
+                  {item.remindAt && (
+                    <div style={{ marginTop: 6 }}>
+                      <span className={`meta-pill tabular ${overdue ? 'overdue' : 'watch'}`}>
+                        <Bell size={10} />
+                        {overdue
+                          ? `已到点 · ${formatRemindLabel(item.remindAt)}`
+                          : `提醒 · ${formatRemindLabel(item.remindAt)}`}
+                      </span>
+                    </div>
+                  )}
+                </div>
 
-          <div className="focus-monolith-actions">
-            <div className="focus-actions-left">
-              <button
-                id="focus-interrupt-btn"
-                type="button"
-                className="focus-btn-interrupt"
-                onClick={() => onInterrupt(primary)}
-              >
-                <Zap size={15} />
-                <span>急事插队</span>
-                <span className="focus-kbd">I</span>
-              </button>
-              <button
-                type="button"
-                className="focus-btn-subtle"
-                onClick={() => onMoveLane(primary, 'todo')}
-              >
-                放回待做
-              </button>
-              <button
-                type="button"
-                className="focus-btn-subtle"
-                onClick={() => onMoveLane(primary, 'watch')}
-              >
-                转留意
-              </button>
-            </div>
+                {steps.length > 0 && (
+                  <div className="focus-card-steps">
+                    <div className="focus-card-progress-meta tabular">
+                      <span>步骤进度</span>
+                      <span>
+                        {doneCount}/{steps.length}
+                      </span>
+                    </div>
+                    <div className="focus-card-progress-bar" aria-hidden="true">
+                      <div
+                        className="focus-card-progress-fill"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="focus-card-step-list">
+                      {steps.map((step, sIdx) => (
+                        <button
+                          key={step.id}
+                          type="button"
+                          className={`focus-card-step-btn ${step.done ? 'done' : ''}`}
+                          onClick={() => handleStepToggle(item, steps, sIdx)}
+                        >
+                          <span className="step-box">
+                            <Check size={10} strokeWidth={3} />
+                          </span>
+                          <span>{step.text}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
-            <button
-              id="focus-complete-btn"
-              type="button"
-              className="focus-btn-done"
-              onClick={() => onComplete(primary)}
-            >
-              <Check size={16} strokeWidth={2.8} />
-              <span>这件搞定</span>
-            </button>
-          </div>
+                <div className="focus-card-foot">
+                  <div className="focus-card-foot-left">
+                    <button
+                      type="button"
+                      className="focus-mini-btn interrupt"
+                      onClick={() => onInterrupt(item)}
+                      title="有急事插队，挂起当前并记录断点"
+                    >
+                      <Zap size={13} /> 插队
+                    </button>
+                    <button
+                      type="button"
+                      className="focus-mini-btn"
+                      onClick={() => onMoveLane(item, 'todo')}
+                      title="暂停并放回待做"
+                    >
+                      <Pause size={12} /> 暂放
+                    </button>
+                    <button
+                      type="button"
+                      className="focus-mini-btn"
+                      onClick={() => onMoveLane(item, 'watch')}
+                      title="挂入留意雷达（比如等待 Agent 或他人产出）"
+                    >
+                      <Eye size={12} /> 转留意
+                    </button>
+                  </div>
 
-          {/* Secondary pinned Now items (compact queue pills inside the stage) */}
-          {secondaryNow.length > 0 && (
-            <div className="focus-secondary-queue">
-              <span className="focus-queue-label">也在手头：</span>
-              {secondaryNow.map((sec) => (
-                <div key={sec.id} className="focus-queue-pill">
                   <button
                     type="button"
-                    className="focus-queue-title"
-                    onClick={() => onSelect(sec)}
+                    className="focus-done-btn"
+                    onClick={() => onComplete(item)}
                   >
-                    {sec.title}
-                  </button>
-                  <button
-                    type="button"
-                    className="focus-queue-check"
-                    onClick={() => onComplete(sec)}
-                    title="标记完成"
-                    aria-label={`完成「${sec.title}」`}
-                  >
-                    <Check size={12} />
+                    <Check size={14} strokeWidth={2.7} /> 搞定
                   </button>
                 </div>
-              ))}
-            </div>
-          )}
+              </article>
+            );
+          })}
         </div>
       ) : (
         <div className="focus-idle-strip">
           <div className="focus-idle-copy">
             <span className="focus-idle-dot" aria-hidden="true" />
             <span>
-              <strong>此刻舞台空着</strong> · 点下方任意待做的「⚡」拉上聚焦，或按 <code>/</code> 随时记一笔
+              当前没有并行推进中的专注线 · 点下方待做的「⚡」拉上来，或点右上角「新开专注线」
             </span>
           </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            style={{ padding: '6px 12px', fontSize: 13 }}
-            onClick={onQuickAdd}
-          >
-            <Plus size={14} /> 记一笔
-          </button>
         </div>
       )}
     </section>

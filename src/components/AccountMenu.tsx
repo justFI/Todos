@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
 import type { User } from 'firebase/auth';
-import { FileText, LogOut, Moon, Sun, X } from 'lucide-react';
+import { Bell, BellOff, FileText, LogOut, Moon, Sun, X } from 'lucide-react';
 
 interface AccountMenuProps {
   user: User;
   theme: 'light' | 'dark';
+  notifPermission: NotificationPermission | 'unsupported';
+  soundEnabled: boolean;
   stats: {
     active: number;
     watch: number;
@@ -12,6 +14,8 @@ interface AccountMenuProps {
   };
   onClose: () => void;
   onToggleTheme: () => void;
+  onRequestNotif: () => void;
+  onToggleSound: () => void;
   onOpenSummary: () => void;
   onSignOut: () => void;
 }
@@ -19,9 +23,13 @@ interface AccountMenuProps {
 export function AccountMenu({
   user,
   theme,
+  notifPermission,
+  soundEnabled,
   stats,
   onClose,
   onToggleTheme,
+  onRequestNotif,
+  onToggleSound,
   onOpenSummary,
   onSignOut,
 }: AccountMenuProps) {
@@ -35,6 +43,15 @@ export function AccountMenu({
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [onClose]);
+
+  const notifLabel =
+    notifPermission === 'granted'
+      ? '系统到点通知已开启'
+      : notifPermission === 'denied'
+      ? '系统通知已被浏览器拦截（请在地址栏允许）'
+      : notifPermission === 'unsupported'
+      ? '当前浏览器不支持系统通知（使用页面内提醒）'
+      : '开启系统到点弹窗通知';
 
   return (
     <div
@@ -99,12 +116,30 @@ export function AccountMenu({
           <button
             type="button"
             className="account-action-row"
-            onClick={() => {
-              onToggleTheme();
-            }}
+            disabled={notifPermission !== 'default'}
+            onClick={onRequestNotif}
+            style={{ opacity: notifPermission === 'granted' ? 0.85 : 1 }}
+          >
+            <Bell size={16} />
+            <span>{notifLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            className="account-action-row"
+            onClick={onToggleSound}
+          >
+            {soundEnabled ? <Bell size={16} /> : <BellOff size={16} />}
+            <span>{soundEnabled ? '到点提示音：已开启' : '到点提示音：已静音'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="account-action-row"
+            onClick={onToggleTheme}
           >
             {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
-            <span>{theme === 'light' ? '切换深色护眼模式' : '切换温润浅色模式'}</span>
+            <span>{theme === 'light' ? '切换深色护眼模式' : '切换纯净浅色模式'}</span>
           </button>
 
           <button

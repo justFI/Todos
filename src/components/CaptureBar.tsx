@@ -101,10 +101,10 @@ export function CaptureBar({
 }: CaptureBarProps) {
   const [text, setText] = useState('');
   const [overrideLane, setOverrideLane] = useState<ItemLane | null>(
-    defaultLane === 'watch' ? 'watch' : null
+    defaultLane === 'watch' || defaultLane === 'now' ? defaultLane : null
   );
   const [overrideKind, setOverrideKind] = useState<ItemKind | null>(
-    defaultLane === 'watch' ? 'info' : null
+    defaultLane === 'watch' ? 'info' : defaultLane === 'now' ? 'action' : null
   );
   const [overrideSpace, setOverrideSpace] = useState<ItemSpace | null>(
     defaultSpace !== 'general' ? defaultSpace : null
@@ -125,8 +125,8 @@ export function CaptureBar({
   }, [defaultSpace]);
 
   useEffect(() => {
-    setOverrideLane(defaultLane === 'watch' ? 'watch' : null);
-    setOverrideKind(defaultLane === 'watch' ? 'info' : null);
+    setOverrideLane(defaultLane === 'watch' || defaultLane === 'now' ? defaultLane : null);
+    setOverrideKind(defaultLane === 'watch' ? 'info' : defaultLane === 'now' ? 'action' : null);
   }, [defaultLane]);
 
   useEffect(() => {
