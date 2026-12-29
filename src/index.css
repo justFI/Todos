@@ -2531,3 +2531,67 @@ a:focus-visible {
 .editable-step-row:focus-within .editable-step-del {
   opacity: 1;
 }
+
+
+/* ==================== DESKTOP FLOATING + CAPTURE FAB ==================== */
+.desktop-fab {
+  position: fixed;
+  right: 32px;
+  bottom: 28px;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: var(--radius-pill);
+  background: var(--pine);
+  color: #ffffff;
+  font-size: 14.5px;
+  font-weight: 600;
+  box-shadow: 0 10px 26px rgba(31, 92, 72, 0.28), 0 2px 6px rgba(28, 25, 23, 0.12);
+  transition: transform 150ms var(--ease-out), background 150ms var(--ease-out),
+    box-shadow 150ms var(--ease-out);
+}
+
+.desktop-fab:hover {
+  background: var(--pine-hover);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px rgba(31, 92, 72, 0.34), 0 3px 8px rgba(28, 25, 23, 0.14);
+}
+
+.desktop-fab:active {
+  transform: translateY(0) scale(0.98);
+}
+
+.desktop-fab-kbd {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.92);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@media (min-width: 901px) {
+  .mobile-sheet-backdrop {
+    align-items: center;
+    padding: 20px;
+  }
+
+  .mobile-sheet {
+    border-radius: var(--radius-lg);
+    padding: 20px 22px 22px;
+    max-width: 620px;
+    animation: popIn 160ms var(--ease-out);
+  }
+
+  .sheet-handle {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .desktop-fab {
+    display: none;
+  }
+}

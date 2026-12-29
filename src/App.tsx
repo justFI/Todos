@@ -99,7 +99,6 @@ export function App() {
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
-  const [captureFocusTrigger, setCaptureFocusTrigger] = useState(0);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -181,7 +180,7 @@ export function App() {
 
       if (!isTyping && (e.key === '/' || e.key.toLowerCase() === 'n')) {
         e.preventDefault();
-        setCaptureFocusTrigger((n) => n + 1);
+        setMobileSheetOpen(true);
       }
     }
 
@@ -910,7 +909,7 @@ export function App() {
                       手机、电脑实时同步，随时记随时看
                     </div>
                     <div className="sync-banner-desc">
-                      在下方直接说、写或粘贴一整段聊天记录，系统会自动识别并归类保存。
+                      点下方「＋」随时记下任何事，登录 Google 账号即可自动跨设备云端同步。
                     </div>
                   </div>
                 </div>
@@ -925,16 +924,6 @@ export function App() {
                 </button>
               </div>
             )}
-
-            {/* Unified Always-Available Smart Freeform Capture */}
-            <CaptureBar
-              defaultSpace={defaultCaptureSpace}
-              defaultLane={activeView === 'watch' ? 'watch' : 'todo'}
-              submitting={submitting}
-              externalFocusTrigger={captureFocusTrigger}
-              onSubmit={handleCaptureSubmit}
-              onSubmitBatch={handleCaptureBatchSubmit}
-            />
 
             {/* Smart Focus Triage Brief */}
             {user && triageOpen && (
@@ -1043,17 +1032,26 @@ export function App() {
               <div className="empty-card">
                 <div className="empty-title">手头很清爽，还没有记录任何事项</div>
                 <div className="empty-desc">
-                  直接把脑子里的事扔进上方输入框（比如「张总微信说周四下午3点发报价单，顺便盯一下财务发票，晚上买猫粮」），体验自动识别与拆条，或点下面放入示例。
+                  点下方「＋」随时记下最怕忘的事（支持粘贴整段聊天自动拆分），也可以先放入 3 条示例快速体验。
                 </div>
-                <button
-                  id="seed-examples-btn"
-                  type="button"
-                  className="btn-secondary"
-                  disabled={submitting}
-                  onClick={() => void handleSeedExamples()}
-                >
-                  <Sparkles size={14} /> 放入 3 条示例体验一下
-                </button>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => setMobileSheetOpen(true)}
+                  >
+                    <Plus size={15} /> 记下第一件事
+                  </button>
+                  <button
+                    id="seed-examples-btn"
+                    type="button"
+                    className="btn-secondary"
+                    disabled={submitting}
+                    onClick={() => void handleSeedExamples()}
+                  >
+                    <Sparkles size={14} /> 放入 3 条示例
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1357,6 +1355,20 @@ export function App() {
         </main>
       </div>
 
+      {/* ==================== DESKTOP FLOATING + BUTTON ==================== */}
+      <button
+        id="desktop-quick-add-fab"
+        type="button"
+        className="desktop-fab"
+        onClick={() => setMobileSheetOpen(true)}
+        aria-label="快速记一笔（快捷键 /）"
+        title="随时记一笔（快捷键 /）"
+      >
+        <Plus size={20} strokeWidth={2.6} />
+        <span>记一笔</span>
+        <span className="desktop-fab-kbd">/</span>
+      </button>
+
       {/* ==================== MOBILE BOTTOM NAV ==================== */}
       <nav className="mobile-nav" aria-label="移动底部导航">
         <button
@@ -1409,7 +1421,7 @@ export function App() {
         </button>
       </nav>
 
-      {/* ==================== MOBILE QUICK CAPTURE SHEET ==================== */}
+      {/* ==================== UNIFIED QUICK CAPTURE SHEET / MODAL ==================== */}
       {mobileSheetOpen && (
         <div
           className="mobile-sheet-backdrop"
@@ -1430,7 +1442,7 @@ export function App() {
                 marginBottom: 10,
               }}
             >
-              <strong style={{ fontSize: 15 }}>随手扔进来</strong>
+              <strong style={{ fontSize: 15 }}>随手记一笔</strong>
               <button
                 type="button"
                 className="icon-btn"
@@ -1441,7 +1453,7 @@ export function App() {
               </button>
             </div>
             <CaptureBar
-              inputId="mobile-sheet-capture-input"
+              inputId="quick-capture-input"
               defaultSpace={defaultCaptureSpace}
               defaultLane={activeView === 'watch' ? 'watch' : 'todo'}
               autoFocus
