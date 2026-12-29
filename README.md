@@ -2,7 +2,8 @@
 
 面向**高频被打断、多事并行、工作与生活混杂**场景设计的 AI 时代零表单随手记录与专注台。
 
-- 线上地址：https://unlost.cloud.run
+- 产品主页：https://unlost.cloud.run
+- 直接使用：https://unlost.cloud.run/app/
 
 ## 核心体验
 

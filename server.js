@@ -34,6 +34,13 @@ app.use(
   })
 );
 
+// The workspace tool lives under /app (SPA fallback for any nested path).
+app.get(['/app', '/app/{*splat}'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(distDir, 'app', 'index.html'));
+});
+
+// Product homepage at the root; unknown paths fall back to it.
 app.get('/{*splat}', (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(distDir, 'index.html'));
